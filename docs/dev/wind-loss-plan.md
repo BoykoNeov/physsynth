@@ -5,7 +5,7 @@ placeholders (`crates/physsynth-core/src/bore.rs`, module header). The consequen
 partial rings for exactly the same time, which no tube does. The human chose this direction on
 2026-12-28.
 
-**Status: slice 1 (the walls, core) in progress.**
+**Status: slice 1 (the walls, core) done 2026-12-28 (§6). Slice 2 (the open end) next.**
 
 ---
 
@@ -108,3 +108,35 @@ With no walls asked for, the bore must stay bit-for-bit what it was.
   sets the ring times. Should the control become the bore's **width**, or stay a ring time at the
   fundamental, from which a width is solved?
 - Should real losses be the pages' default, or a switch?
+
+## 6. Slice 1 — the walls, core (done 2026-12-28)
+
+`bore::Params::with_walls(WallAir)`; the branches in `crates/physsynth-core/src/wall_loss.rs`. The
+bore books what the walls take (`Bore::wall_loss`), so `energy() + wall_loss()` is conserved, and
+`energy()` alone only falls. Refused beside the flat `sigma`. The reed rides on such a tube with one
+change: its flow moves the mouthpiece node by `1/node_gain` as much, because the thermal layer
+stiffens the node.
+
+**Bars** (`crates/physsynth-core/tests/wall_loss.rs`, 7):
+
+| claim | measured |
+|---|---|
+| air + bell + walls conserved: 8 rigs, every kind of end, down to a 20 µm capillary; energy never rises | ≤ 8.6e-13 |
+| a kicked mode's response at ten complex frequencies, against the scheme's closed form | ≤ 8.4e-14 |
+| the same against the exact theory, as a share of the walls' effect | ≤ 2.7e-4 |
+| a struck partial's pitch, against `tube::resonance` | within 0.1 c of a 104 c pull |
+| its ring time | within 0.2% |
+| the reed's balance, with walls and a bell | 6.1e-14 |
+
+**A reed on the default tube plays 15 cents flatter for the walls**: between the first partial's 27
+and the second's 15, because the note is locked to all of them at once.
+
+**The transform bar is the one that pins the coefficients.** A 1% error in one branch weight is
+red there and nowhere else. Every other bar passes on it, the books included: any positive table
+conserves. It is also the cheap way to test a many-branch linear scheme to rounding: no eigenvalue
+problem over 28 memories a node, and no fit to a decaying tail.
+
+**Plants, each red:** Poiseuille's 8 as 7; the Prandtl number dropped; `γ` for `γ − 1`; one weight
+off 1%; the node gain missing from the right bell, the left bell and the reed; the kinetic term off by
+0.1%; the heat memory never advanced; the density hard-wired; the memory surviving a fresh start.
+The left bell's was red on the two-belled rig alone, and the reed's on its own balance alone.

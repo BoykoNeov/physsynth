@@ -333,7 +333,11 @@ impl Params {
         // `(0.5 * bore.h) * bore.S_node[0] / (bore.rho0 * bore.c0 * bore.c0)`. The denominator is
         // `(rho0 * c0) * c0` — NOT the bore's own `rho0 * c0**2`. See the module header.
         let c0_cap = ((0.5 * bore.h) * bore.s_node[0]) / ((bore.rho0 * bore.c0) * bore.c0);
-        let p_pref0 = k / c0_cap;
+        let mut p_pref0 = k / c0_cap;
+        // Real walls stiffen node 0's own update; the reed's flow moves it by that much less.
+        if let Some(w) = &bore.walls {
+            p_pref0 /= w.node_gain();
+        }
 
         let gk = g * k;
         let den = 1.0 + 0.5 * gk;
@@ -716,9 +720,10 @@ impl ReedBore {
     /// The balance residual `(E^n - E^0) - (mouth_work - jet_loss - reed_damp_work)`.
     ///
     /// The exciter money test. `energy()` already carries the bore's `radiated_energy`, so a
-    /// radiating bell needs no extra term — but the bore's **viscous** loss is booked nowhere, so
-    /// this only closes for `sigma = 0`.
+    /// radiating bell needs no extra term, and real walls book their own ([`Bore::wall_loss`]) — but
+    /// the flat `sigma` is booked nowhere, so this only closes for `sigma = 0`.
     pub fn balance_error(&self, e0: f64) -> f64 {
-        (self.energy() - e0) - (self.s.mouth_work - self.s.jet_loss - self.s.reed_damp_work)
+        (self.energy() + self.bore.wall_loss() - e0)
+            - (self.s.mouth_work - self.s.jet_loss - self.s.reed_damp_work)
     }
 }

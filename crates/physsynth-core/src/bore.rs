@@ -70,8 +70,8 @@
 //! monotonically (passivity) and a single mode decays at `2 sigma`. `sigma = 0` is bit-for-bit the
 //! lossless scheme. This is a **placeholder** loss for the passivity test — the same role the ideal
 //! string's flat `sigma` played before model #3 — **not** the physical viscothermal wall loss
-//! (which scales as `sqrt(omega)`, Zwikker–Kosten); realistic frequency-dependent tube losses come
-//! later.
+//! (which scales as `sqrt(omega)`, Zwikker–Kosten). That one is [`crate::wall_loss`], asked for with
+//! [`Params::with_walls`]; without it the bore is bit for bit what it was.
 //!
 //! **The radiating bell (batch 2) — how sound leaves.** An ideal open end reflects perfectly and
 //! radiates nothing. A real bell/open end presents a **radiation impedance**: the resistive part
@@ -154,6 +154,7 @@
 
 use crate::pyfloat::scalar_pow;
 use crate::sparse::Csr;
+use crate::wall_loss::{WallAir, WallError, WallState, Walls};
 
 /// A per-end termination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,12 +298,15 @@ pub struct Params {
     pub p_pref: Vec<f64>,
     /// Momentum update prefactor `k / M_j`; length `N`.
     pub u_pref: Vec<f64>,
-    /// `C[0] / k` — the left node's compliance rate, the `a` of the rank-1 radiating solve.
+    /// `C[0] / k` — the left node's compliance rate, the `a` of the rank-1 radiating solve. Real
+    /// walls multiply both by [`Walls::node_gain`], which is all the bell needs to know of them.
     pub a_left: f64,
     /// `C[N] / k` — the right node's compliance rate.
     pub a_right: f64,
     /// Characteristic acoustic impedance `rho0 c0 / S`.
     pub z0: f64,
+    /// Viscous and thermal wall losses, if asked for ([`Self::with_walls`]).
+    pub walls: Option<Walls>,
 }
 
 impl Params {
@@ -417,7 +421,21 @@ impl Params {
             a_left,
             a_right,
             z0,
+            walls: None,
         })
+    }
+
+    /// The same tube with real walls: viscous and thermal losses growing as `sqrt(omega)`
+    /// ([`crate::wall_loss`]). Refused beside the flat `sigma`, the placeholder they replace.
+    pub fn with_walls(mut self, air: WallAir) -> Result<Params, WallError> {
+        if self.sigma != 0.0 {
+            return Err(WallError::SigmaToo);
+        }
+        let walls = Walls::new(air, self.radius, self.rho0, self.k)?;
+        self.a_left = (self.c[0] / self.k) * walls.node_gain();
+        self.a_right = (self.c[self.n] / self.k) * walls.node_gain();
+        self.walls = Some(walls);
+        Ok(self)
     }
 
     /// Number of pressure nodes, `N + 1`.
@@ -702,6 +720,8 @@ pub struct Bore {
     n: usize,
     /// Divergence workspace, hoisted out of the step.
     scratch: Vec<f64>,
+    /// The walls' memory; `Some` exactly when [`Params::walls`] is.
+    walls: Option<WallState>,
 }
 
 impl Bore {
@@ -709,6 +729,7 @@ impl Bore {
     pub fn new(p: Params) -> Bore {
         let nodes = p.nodes();
         let n_seg = p.n;
+        let walls = p.walls.as_ref().map(|_| WallState::at_rest(&p));
         Bore {
             p,
             pressure: vec![0.0; nodes],
@@ -719,6 +740,7 @@ impl Bore {
             u_out_prev: 0.0,
             n: 0,
             scratch: vec![0.0; nodes],
+            walls,
         }
     }
 
@@ -767,7 +789,7 @@ impl Bore {
     /// Starts from rest by default (`U^{-1/2} = 0`): `U^{1/2}` is taken as one consistent momentum
     /// half-step from `p^0`, so a single-mode pressure IC oscillates cleanly and the initial energy
     /// is exactly the acoustic potential `1/2 sum C_l (p^0_l)^2`. A nonzero `u0` seeds `U^{-1/2}`.
-    /// Also resets the far-field channel for a fresh run.
+    /// Also resets the far-field channel, and any walls' memory and loss, for a fresh run.
     ///
     /// # Panics
     /// If `p0` does not have `N + 1` entries or `u0` does not have `N`.
@@ -778,7 +800,11 @@ impl Bore {
         apply_open_ends(&mut self.pressure, &self.p);
         self.u_prev.copy_from_slice(u0);
         let mut u_next = vec![0.0; self.p.n];
-        momentum_into(&self.pressure, &self.u_prev, &mut u_next, &self.p);
+        self.walls = self.p.walls.as_ref().map(|_| WallState::at_rest(&self.p));
+        match (&self.p.walls, &mut self.walls) {
+            (Some(w), Some(s)) => s.momentum(w, &self.pressure, &self.u_prev, &mut u_next, &self.p),
+            _ => momentum_into(&self.pressure, &self.u_prev, &mut u_next, &self.p),
+        }
         self.u = u_next;
         self.radiated_energy = 0.0;
         self.u_out = 0.0;
@@ -801,6 +827,9 @@ impl Bore {
             &mut self.scratch,
             &self.p,
         );
+        if let (Some(w), Some(s)) = (&self.p.walls, &self.walls) {
+            s.pressure(w, &self.pressure, &mut p_next);
+        }
         if let Some(f) = source {
             f(&mut p_next);
         }
@@ -814,7 +843,13 @@ impl Bore {
             self.u_out = u_out;
         }
         let mut u_next = vec![0.0; self.p.n];
-        momentum_into(&p_next, &self.u, &mut u_next, &self.p);
+        match (&self.p.walls, &mut self.walls) {
+            (Some(w), Some(s)) => {
+                s.commit_heat(w, &self.pressure, &p_next, &self.p);
+                s.momentum(w, &p_next, &self.u, &mut u_next, &self.p);
+            }
+            _ => momentum_into(&p_next, &self.u, &mut u_next, &self.p),
+        }
 
         std::mem::swap(&mut self.u_prev, &mut self.u);
         self.u = u_next;
@@ -822,18 +857,29 @@ impl Bore {
         self.n += 1;
     }
 
-    /// Energy stored in the air column (Joules), excluding what has radiated away.
+    /// Energy stored in the air column (Joules), excluding what has radiated away. With real walls
+    /// this includes what their boundary layers hold and can still give back.
     pub fn acoustic_energy(&self) -> f64 {
+        if let (Some(w), Some(s)) = (&self.p.walls, &self.walls) {
+            return s.energy(w, &self.pressure, &self.u, &self.p);
+        }
         acoustic_energy(&self.pressure, &self.u, &self.u_prev, &self.p)
     }
 
     /// Total conserved energy `E_bore + radiated_energy` (Joules).
     ///
     /// Conserved to machine precision when `sigma = 0` (any `R_bell`); monotonically decreasing if
-    /// the air column is itself viscous. Assert conservation on this total, not on
+    /// the air column is itself viscous. With real walls [`Self::wall_loss`] books what they took, and
+    /// the sum of the two is conserved again. Assert conservation on this total, not on
     /// [`Self::acoustic_energy`] alone, which falls as the bell radiates.
     pub fn energy(&self) -> f64 {
         self.acoustic_energy() + self.radiated_energy
+    }
+
+    /// Energy lost to the walls since the start (Joules), viscous and thermal together; `0` without
+    /// [`Params::with_walls`] (the flat `sigma` books nothing).
+    pub fn wall_loss(&self) -> f64 {
+        self.walls.as_ref().map_or(0.0, |s| s.lost)
     }
 
     /// Pressure at node `index` — a microphone pickup.

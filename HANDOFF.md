@@ -579,7 +579,9 @@ threads from here as the project matures; each bullet is a seed, not a spec.
   with no content. The oracle for the free branch had to be **derived** (a free *circular* plate,
   self-checked three ways) because no closed form exists for the guitar itself — the same position
   #5of was in.
-- **Tube acoustics:** thermoviscous losses, radiation impedance at the bell.
+- **Tube acoustics:** thermoviscous wall losses are **done in the core** (2026-12-28,
+  `docs/dev/wind-loss-plan.md`: 14 passive branches per kernel, exact books, Kirchhoff's pitch and ring
+  time); radiation impedance at the bell (the end correction and `ω²` resistance) is that plan's slice 2.
 
 ### C. Numerical-methods frontier
 

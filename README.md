@@ -304,8 +304,11 @@ Complete and validated:
   `fₙ=(2n-1)c₀/4L` (the clarinet signature — even harmonics ~5·10⁵× down, confirmed both in the
   measured spectrum *and* the operator's own eigenvalues); **open-open** gives the full series.
   `S(x)` is carried from day one (cone/flare = a different area profile, not a rewrite). A
-  frequency-independent `-2σU` drag is the passivity placeholder (real viscothermal / bell losses
-  come with batch 2's radiating bell, then batch 3's dynamic mass-spring reed exciter).
+  frequency-independent `-2σU` drag is the passivity placeholder; `Params::with_walls` gives the real
+  viscothermal walls (`crates/physsynth-core/src/wall_loss.rs`, `docs/dev/wind-loss-plan.md`:
+  `√ω` loss, high partials die first, every partial pulled flat — 27 cents at the default tube;
+  core only so far, not yet on the page). (Bell losses
+  came with batch 2's radiating bell, then batch 3's dynamic mass-spring reed exciter.)
 - **Web viewer** — interactive offline recompute, and as of Phase D batch 16 **every resonator the
   core defines except the free beam has a panel**. Phase A wired the linear string family, Phase B
   the membrane, Phase C both Kirchhoff plates (#5 supported, #5b free) and the von Kármán nonlinear
