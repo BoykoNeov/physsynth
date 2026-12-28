@@ -160,3 +160,81 @@ canvas#string { width: 100%; height: auto; display: block; border-radius: 10px; 
   .panel { position: static; }
   .diagnostics { grid-template-columns: 1fr; }
 }
+
+/* ── the Play and Lab views ── */
+h2 { font-size: 11px; margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; font-weight: 600; }
+:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; padding: 5px 14px; }
+.seg button:first-child { border-radius: 7px 0 0 7px; }
+.seg button:last-child { border-radius: 0 7px 7px 0; border-left: none; }
+.seg button[aria-pressed="true"] { background: rgba(76,194,255,.18); color: var(--accent); font-weight: 600; }
+header { align-items: center; }
+
+/* Tall enough for the window with the header still in view, and it scrolls inside. */
+.panel { max-height: calc(100vh - 90px); overflow-y: auto; scrollbar-width: thin; display: flex; flex-direction: column; }
+.panel > * { flex: none; }
+body.view-play #physical { order: 1; }    /* the pitch comes before the raw tension and length */
+.render-bar { order: 2; position: sticky; bottom: -14px; margin: 0 -14px -14px; padding: 8px 14px 12px; background: var(--panel); border-top: 1px solid var(--line); }
+.slider .name { cursor: default; }
+.slider .value { background: none; border: none; border-radius: 4px; padding: 1px 3px; margin-right: -3px; cursor: text; text-align: right; }
+.slider .value:hover { background: var(--card); }
+.value-edit { width: 96px; font: 12px ui-monospace, monospace; text-align: right; background: var(--card); color: var(--ink); border: 1px solid var(--accent); border-radius: 4px; padding: 1px 4px; }
+
+body.view-play [data-lab] { display: none !important; }
+/* A long read-out keeps to two lines in the Play view and opens on a click; a warning stays open. */
+body.view-play .panel .hint:not(.open):not(.warn) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; cursor: pointer; }
+
+/* "ok — fs_sim …" is the Lab's; a wait or an error shows in both. */
+body.view-play .status:not(.busy):not(.error) { visibility: hidden; }
+
+/* ── sounds ── */
+.chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+.chips-title { font-size: 11px; color: var(--muted); margin: 0 0 4px; }
+.chip { padding: 4px 9px; font-size: 12px; border-radius: 12px; }
+.chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: rgba(76,194,255,.1); }
+.chip-pair { display: inline-flex; }
+.chip-pair .chip:first-child { border-radius: 12px 0 0 12px; }
+.chip-pair .chip:last-child { border-radius: 0 12px 12px 0; border-left: none; padding: 4px 8px; color: var(--muted); }
+.row-buttons { display: flex; gap: 6px; }
+.row-buttons button { flex: 1; padding: 6px 4px; font-size: 12px; }
+
+/* ── the sound and the keyboard ── */
+.sound-bar, .keys-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+.sound-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.sound-row .check { margin-top: 0; }
+.sound-row .hint { margin: 0; min-height: 0; flex: 1 1 200px; font-size: 12px; }
+.pitch { font-size: 15px; font-weight: 600; margin-right: auto; }
+.volume { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.volume input { width: 110px; accent-color: var(--accent); }
+#waveform { width: 100%; height: 70px; display: block; margin-top: 10px; cursor: pointer; }
+#play-audio { min-width: 118px; }
+.keys-tools { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.keys-tools > button { padding: 4px 10px; }
+#octave-label { font-size: 12px; min-width: 56px; text-align: center; }
+.keyboard { position: relative; height: 104px; margin-top: 10px; user-select: none; touch-action: none; }
+.key { position: absolute; top: 0; padding: 0 0 5px; border-radius: 0 0 5px 5px; display: flex; align-items: flex-end; justify-content: center; font-size: 10px; line-height: 1.25; text-align: center; white-space: pre; }
+.key.white { height: 100%; background: #dfe6ee; color: #4a5562; border: 1px solid #2a3340; }
+.key.black { height: 62%; background: #10151c; color: #8b98a8; border: 1px solid #2a3340; z-index: 1; }
+.key.base { box-shadow: inset 0 -5px 0 var(--accent-2); }
+.key.down { background: var(--accent); color: #06121b; }
+.keys-card.off .keyboard { opacity: .35; pointer-events: none; }
+
+.progress { position: absolute; left: 0; right: 0; top: 0; height: 3px; overflow: hidden; border-radius: 10px 10px 0 0; display: none; }
+body.busy .progress { display: block; }
+.progress::after { content: ""; position: absolute; width: 30%; height: 100%; background: var(--accent-2); animation: slide 1.2s ease-in-out infinite alternate; }
+@keyframes slide { from { left: 0; } to { left: 70%; } }
+.overlay { padding: 20px; text-align: center; }
+
+.measurements { min-width: 0; }
+.measurements > summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0; }
+.measurements .diagnostics { margin-top: 14px; }
+
+@media (max-width: 860px) {
+  .panel { max-height: none; }
+  header { flex-wrap: wrap; }
+  .status { margin-left: 0; flex-basis: 100%; }
+  /* The sound comes first on a phone; the controls follow it. */
+  .stage { order: -1; }
+}
+@media (prefers-reduced-motion: reduce) { .progress::after { animation: none; width: 100%; } }

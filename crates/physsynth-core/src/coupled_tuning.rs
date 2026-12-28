@@ -61,6 +61,7 @@
 
 use std::cell::Cell;
 use std::f64::consts::{LN_10, PI};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::body::ModalBody;
 use crate::connection::{BridgeBody, StringBodyBridge, StringPlateBridge, SympatheticStrings};
@@ -553,7 +554,7 @@ impl Root {
 pub fn tune_coupled<R: Coupled>(
     f0: f64,
     t60: Option<f64>,
-    build: impl Fn(f64, f64) -> Option<R>,
+    build: impl Fn(f64, f64) -> Option<R> + Sync,
 ) -> Result<CoupledTuning, CoupledError> {
     if !(f0 > 0.0 && f0.is_finite()) {
         return Err(CoupledError::BadPitch(f0));
@@ -591,20 +592,23 @@ pub fn tune_coupled<R: Coupled>(
     let grid: Vec<f64> = (0..SCAN_POINTS)
         .map(|i| lo * (hi / lo).powf(i as f64 / (SCAN_POINTS - 1) as f64))
         .collect();
-    let mut scan = Vec::with_capacity(SCAN_POINTS);
-    for &x in &grid {
-        let mut rig = build(x, 0.0).ok_or(CoupledError::Refused)?;
-        scan.push(band_roots(&mut rig, x)?);
-    }
+    let scan = scan_lossless(&grid, &build)?;
 
     // 2. Every root that crosses f0 between two scan points, solved for its f_cl; keep the
     //    largest string share.
     let mut best: Option<(f64, Root, f64)> = None; // (f_cl, root, share)
-    for w in 0..SCAN_POINTS - 1 {
+    let shared = map_indexed(SCAN_POINTS - 1, |w| -> Result<Vec<_>, CoupledError> {
         let ends = ((grid[w], &scan[w][..]), (grid[w + 1], &scan[w + 1][..]));
-        for (x, root) in crossings_between(f0, ends.0, ends.1, REFINE_DEPTH, &build)? {
-            let mut rig = build(x, 0.0).ok_or(CoupledError::Refused)?;
-            let share = share_of(&mut rig, root.z)?;
+        crossings_between(f0, ends.0, ends.1, REFINE_DEPTH, &build)?
+            .into_iter()
+            .map(|(x, root)| {
+                let mut rig = build(x, 0.0).ok_or(CoupledError::Refused)?;
+                Ok((x, root, share_of(&mut rig, root.z)?))
+            })
+            .collect()
+    });
+    for window in shared {
+        for (x, root, share) in window? {
             if best.is_none_or(|(_, _, s)| share > s) {
                 best = Some((x, root, share));
             }
@@ -716,15 +720,16 @@ fn crossings_between<R: Coupled>(
     (xa, ra): (f64, &[Root]),
     (xb, rb): (f64, &[Root]),
     depth: usize,
-    build: &impl Fn(f64, f64) -> Option<R>,
+    build: &(impl Fn(f64, f64) -> Option<R> + Sync),
 ) -> Result<Vec<(f64, Root)>, CoupledError> {
-    let mut out = Vec::new();
-    let mut missed = false;
-    for (p, q) in follow(ra, rb) {
+    let mut crossing = follow(ra, rb);
+    crossing.retain(|(p, q)| {
         let (ga, gb) = (p.f - f0, q.f - f0);
-        if ga != 0.0 && ga.signum() == gb.signum() {
-            continue;
-        }
+        ga == 0.0 || ga.signum() != gb.signum()
+    });
+    let solved = map_indexed(crossing.len(), |i| {
+        let (p, q) = crossing[i];
+        let ga = p.f - f0;
         // The root at x, found from its straight-line prediction between the two ends.
         let at = |x: f64| -> Result<Root, CoupledError> {
             let t = (x / xa).ln() / (xb / xa).ln();
@@ -737,7 +742,12 @@ fn crossings_between<R: Coupled>(
         } else {
             bracket(xa, xb, |x| at(x).map(|r| r.f - f0))?
         };
-        let root = at(x)?;
+        Ok((x, at(x)?))
+    });
+    let mut out = Vec::new();
+    let mut missed = false;
+    for s in solved {
+        let (x, root) = s?;
         if (root.f / f0 - 1.0).abs() <= ON_PITCH {
             out.push((x, root));
         } else {
@@ -750,11 +760,7 @@ fn crossings_between<R: Coupled>(
     let xs: Vec<f64> = (0..REFINE_POINTS)
         .map(|i| xa * (xb / xa).powf(i as f64 / (REFINE_POINTS - 1) as f64))
         .collect();
-    let mut scan = Vec::with_capacity(REFINE_POINTS);
-    for &x in &xs {
-        let mut rig = build(x, 0.0).ok_or(CoupledError::Refused)?;
-        scan.push(band_roots(&mut rig, x)?);
-    }
+    let scan = scan_lossless(&xs, build)?;
     let mut out = Vec::new();
     for w in 0..REFINE_POINTS - 1 {
         out.extend(crossings_between(
@@ -766,6 +772,58 @@ fn crossings_between<R: Coupled>(
         )?);
     }
     Ok(out)
+}
+
+/// `f(0), f(1), ..., f(n - 1)`, computed on as many threads as the machine offers.
+///
+/// The scans below are the whole cost of a tuning (a spectrum per grid point) and their points
+/// share nothing, so this changes the wait and nothing else: each value is `f` of its own index,
+/// and they come back in index order whichever thread ran them. A host without threads reports no
+/// parallelism and gets the plain loop.
+fn map_indexed<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |w| w.get())
+        .min(n);
+    if workers <= 1 {
+        return (0..n).map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let work = || {
+            let mut mine = Vec::new();
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    return mine;
+                }
+                mine.push((i, f(i)));
+            }
+        };
+        let others: Vec<_> = (1..workers).map(|_| scope.spawn(work)).collect();
+        let mut all = work();
+        for h in others {
+            match h.join() {
+                Ok(part) => all.extend(part),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        all
+    });
+    done.sort_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
+
+/// [`band_roots`] at every tension in `xs`, with a lossless string.
+fn scan_lossless<R: Coupled>(
+    xs: &[f64],
+    build: &(impl Fn(f64, f64) -> Option<R> + Sync),
+) -> Result<Vec<Vec<Root>>, CoupledError> {
+    map_indexed(xs.len(), |i| {
+        let mut rig = build(xs[i], 0.0).ok_or(CoupledError::Refused)?;
+        band_roots(&mut rig, xs[i])
+    })
+    .into_iter()
+    .collect()
 }
 
 /// The one-step map's roots in the page's band `(x / 4, 1.3 x)`, upper half-plane, ascending in
@@ -794,7 +852,12 @@ fn all_roots<R: Coupled>(rig: &mut R) -> Result<Vec<Root>, CoupledError> {
 /// new tension or loss. The whole spectrum is cheap (9 ms at 208 states, 60 ms at 410) and, unlike
 /// an inverse iteration from the prediction, cannot settle on a root further away.
 fn nearest_root<R: Coupled>(rig: &mut R, guess: C) -> Result<Root, CoupledError> {
-    all_roots(rig)?
+    nearest_of(all_roots(rig)?, guess)
+}
+
+/// The root of a spectrum nearest `guess`.
+fn nearest_of(roots: Vec<Root>, guess: C) -> Result<Root, CoupledError> {
+    roots
         .into_iter()
         .min_by(|a, b| cabs(csub(a.z, guess)).total_cmp(&cabs(csub(b.z, guess))))
         .ok_or(CoupledError::NoNote)
@@ -855,7 +918,7 @@ fn pitch_and_ring<R: Coupled>(
     x0: f64,
     root: Root,
     share: f64,
-    build: &impl Fn(f64, f64) -> Option<R>,
+    build: &(impl Fn(f64, f64) -> Option<R> + Sync),
 ) -> Result<(f64, f64, C), CoupledError> {
     if root.a >= a0 {
         return Err(CoupledError::RingTooLong {
@@ -868,22 +931,27 @@ fn pitch_and_ring<R: Coupled>(
     // moved to the radius the change in the string's loss predicts for this share,
     // `|z| ~ ((1 - sigma k) / (1 + sigma k))^(share / 2)`.
     let last = Cell::new((root.z, 0.0f64));
-    let damped_at = |x: f64, sigma: f64| -> Result<Root, CoupledError> {
+    // The spectrum at a point, and the followed root among it: apart, because only the second
+    // depends on where the last root was, and the scan below computes its spectra side by side.
+    let spectrum_at = |x: f64, sigma: f64| -> Result<(f64, Vec<Root>), CoupledError> {
         // A refusal here is the Newton stepping past the guard's wall, not every tension refused:
         // reported as Refused, it told the plate page to soften a spring that tunes (plan §18).
         let mut rig =
             build(x, sigma).ok_or(CoupledError::Unconverged("the pitch-and-ring Newton"))?;
-        let k = rig.k();
+        Ok((rig.k(), all_roots(&mut rig)?))
+    };
+    let pick = |sigma: f64, (k, all): (f64, Vec<Root>)| -> Result<Root, CoupledError> {
         let (z_last, s_last) = last.get();
         let r = |s: f64| {
             let sk = (s * k).min(0.99);
             ((1.0 - sk) / (1.0 + sk)).powf(0.5 * share)
         };
         let scale = r(sigma) / r(s_last);
-        let root = nearest_root(&mut rig, (z_last.0 * scale, z_last.1 * scale))?;
+        let root = nearest_of(all, (z_last.0 * scale, z_last.1 * scale))?;
         last.set((root.z, sigma));
         Ok(root)
     };
+    let damped_at = |x: f64, sigma: f64| pick(sigma, spectrum_at(x, sigma)?);
 
     // 1. The decay along sigma, log-spaced from a thousandth of the loss the share alone would
     //    need up to the cap, the root followed upward.
@@ -894,8 +962,9 @@ fn pitch_and_ring<R: Coupled>(
         .collect();
     let mut decay = Vec::with_capacity(SIGMA_POINTS);
     let mut roots = Vec::with_capacity(SIGMA_POINTS);
-    for &s in &grid {
-        let r = damped_at(x0, s)?;
+    let spectra = map_indexed(SIGMA_POINTS, |i| spectrum_at(x0, grid[i]));
+    for (&s, spectrum) in grid.iter().zip(spectra) {
+        let r = pick(s, spectrum?)?;
         decay.push(r.a);
         roots.push(r.z);
     }
@@ -1026,7 +1095,7 @@ fn wide_search<R: Coupled>(
     hi: f64,
     sigma_top: f64,
     grid: WideGrid,
-    build: &impl Fn(f64, f64) -> Option<R>,
+    build: &(impl Fn(f64, f64) -> Option<R> + Sync),
 ) -> Wide {
     let nx = (((hi / lo).ln() / grid.x_step.ln()).ceil() as usize).max(1) + 1;
     let xs: Vec<f64> = (0..nx)
@@ -1040,29 +1109,35 @@ fn wide_search<R: Coupled>(
     }
     let nq = qs.len();
     // The timestep does not depend on the loss: one lossless build per column.
-    let ks: Vec<Option<f64>> = xs.iter().map(|&x| build(x, 0.0).map(|r| r.k())).collect();
+    let ks: Vec<Option<f64>> = map_indexed(nx, |i| build(xs[i], 0.0).map(|r| r.k()));
     let wanted = |i: usize, j: usize| match (ks[i], ks[i + 1]) {
         // The cell's least loss is at its slack corner, where the timestep is largest.
         (Some(k), Some(_)) => qs[j] / k <= sigma_top,
         _ => false,
     };
     let mut pts: Vec<Vec<Option<Vec<Root>>>> = vec![vec![None; nq]; nx];
-    let mut done = vec![vec![false; nq]; nx];
+    let mut listed = vec![vec![false; nq]; nx];
+    let mut corners = Vec::new();
     for i in 0..nx - 1 {
         for j in 0..nq - 1 {
             if !wanted(i, j) {
                 continue;
             }
             for (a, b) in [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)] {
-                if !done[a][b] {
-                    done[a][b] = true;
-                    pts[a][b] = ks[a].and_then(|k| {
-                        let mut rig = build(xs[a], qs[b] / k)?;
-                        band_roots(&mut rig, xs[a]).ok()
-                    });
+                if !listed[a][b] {
+                    listed[a][b] = true;
+                    corners.push((a, b));
                 }
             }
         }
+    }
+    let roots = map_indexed(corners.len(), |c| {
+        let (a, b) = corners[c];
+        let mut rig = build(xs[a], qs[b] / ks[a]?)?;
+        band_roots(&mut rig, xs[a]).ok()
+    });
+    for (&(a, b), r) in corners.iter().zip(roots) {
+        pts[a][b] = r;
     }
 
     // The seeds, and where a root crosses the pitch along an edge with loss in it.
@@ -1173,7 +1248,7 @@ fn wide_solve<R: Coupled>(
     x: f64,
     q: f64,
     start: Root,
-    build: &impl Fn(f64, f64) -> Option<R>,
+    build: &(impl Fn(f64, f64) -> Option<R> + Sync),
 ) -> Option<(f64, f64, Root)> {
     let (xlo, xhi) = (f0 / 1.3, 4.0 * f0);
     let res = |u: [f64; 2], near: Root| -> Option<([f64; 2], Root)> {
@@ -1251,7 +1326,7 @@ fn wide_solve_damped<R: Coupled>(
     x: f64,
     q: f64,
     start: Root,
-    build: &impl Fn(f64, f64) -> Option<R>,
+    build: &(impl Fn(f64, f64) -> Option<R> + Sync),
 ) -> Option<(f64, f64, Root)> {
     let (xlo, xhi) = (f0 / 1.3, 4.0 * f0);
     let res = |u: [f64; 2], near: Root| -> Option<([f64; 2], Root)> {
@@ -1310,7 +1385,7 @@ fn wide_solve_damped<R: Coupled>(
 fn exact_decay<R: Coupled>(
     f0: f64,
     c: &Crossing,
-    build: &impl Fn(f64, f64) -> Option<R>,
+    build: &(impl Fn(f64, f64) -> Option<R> + Sync),
 ) -> Option<f64> {
     let along_x = c.from.1 == c.to.1;
     // The lossless end of a column is moved to a thousandth of the next level, for the log.
@@ -1353,7 +1428,7 @@ fn ring_refusal<R: Coupled>(
     f0: f64,
     a0: f64,
     crossings: &[Crossing],
-    build: &impl Fn(f64, f64) -> Option<R>,
+    build: &(impl Fn(f64, f64) -> Option<R> + Sync),
 ) -> CoupledError {
     if narrow != CoupledError::NoNote || crossings.is_empty() {
         return narrow;

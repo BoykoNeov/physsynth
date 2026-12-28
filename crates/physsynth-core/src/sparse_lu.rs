@@ -147,7 +147,14 @@ struct Runs {
     /// Offset of each run's first value in `data`.
     off: Vec<usize>,
     data: Vec<f64>,
+    /// `panel[j]`: columns `j..j + PANEL` are each one run that reaches the diagonal (from below
+    /// in `L`, from above in `U`), so the solve may take them together.
+    panel: Vec<bool>,
 }
+
+/// Columns eliminated together where the factor is dense against its diagonal. Four column
+/// updates in one pass load and store each `x[i]` once instead of four times.
+const PANEL: usize = 4;
 
 impl Runs {
     /// From a CSC factor in its final numbering, leaving out each column's LAST stored entry
@@ -177,7 +184,116 @@ impl Runs {
             }
             r.col.push(r.start.len());
         }
+        // One run per column, against the diagonal, and no column reaching less far than the one
+        // before it in the order the sweep takes them: then the first column's rows past the
+        // panel are every column's.
+        r.panel = (0..n)
+            .map(|j| {
+                if j + PANEL > n {
+                    return false;
+                }
+                let ends: Option<Vec<usize>> = (j..j + PANEL)
+                    .map(|c| {
+                        let q = r.col[c];
+                        if r.col[c + 1] != q + 1 {
+                            return None;
+                        }
+                        let (s, e) = (r.start[q], r.start[q] + r.len[q]);
+                        match drop_last {
+                            false => (s == c + 1).then_some(e),
+                            true => (e == c).then_some(s),
+                        }
+                    })
+                    .collect();
+                ends.is_some_and(|e| {
+                    let clear = if drop_last {
+                        e[PANEL - 1] <= j
+                    } else {
+                        e[0] >= j + PANEL
+                    };
+                    clear && e.windows(2).all(|w| w[0] <= w[1])
+                })
+            })
+            .collect();
         r
+    }
+
+    /// Column `c`'s single run: its first row and its values.
+    #[inline]
+    fn run(&self, c: usize) -> (usize, &[f64]) {
+        let q = self.col[c];
+        (
+            self.start[q],
+            &self.data[self.off[q]..self.off[q] + self.len[q]],
+        )
+    }
+
+    /// Eliminate `L`'s columns `j..j + PANEL` from `x`, each `x[i]` taking its updates in column
+    /// order as the one-column sweep gives them. Returns `false`, with `x` untouched, when a pivot
+    /// entry is zero: the one-column sweep skips that column, which is not the same as subtracting
+    /// its zeros (`-0.0 - 0.0` keeps its sign, `-0.0 + 0.0` does not), so it is left to that sweep.
+    #[inline]
+    fn forward_panel(&self, j: usize, x: &mut [f64]) -> bool {
+        let c: [(usize, &[f64]); PANEL] = std::array::from_fn(|m| self.run(j + m));
+        let mut t = [0.0; PANEL];
+        for m in 0..PANEL {
+            // `x[j + m]` with the panel's earlier columns taken off, exactly as the sweep would.
+            let mut v = x[j + m];
+            for q in 0..m {
+                v -= c[q].1[m - q - 1] * t[q];
+            }
+            if v == 0.0 {
+                return false;
+            }
+            t[m] = v;
+        }
+        x[j..j + PANEL].copy_from_slice(&t);
+        // Rows every column has: from the panel's end to the first (shortest) column's.
+        let from = j + PANEL;
+        let end = c[0].0 + c[0].1.len();
+        let a: [&[f64]; PANEL] = std::array::from_fn(|m| &c[m].1[from - c[m].0..end - c[m].0]);
+        update4(&mut x[from..end], a, t);
+        for m in 1..PANEL {
+            let (s, v) = c[m];
+            for (xi, &aij) in x[end..s + v.len()].iter_mut().zip(&v[end - s..]) {
+                *xi -= aij * t[m];
+            }
+        }
+        true
+    }
+
+    /// Back-substitute `U`'s columns `j + PANEL - 1` down to `j`; otherwise as
+    /// [`Runs::forward_panel`].
+    #[inline]
+    fn backward_panel(&self, j: usize, diag: &[f64], x: &mut [f64]) -> bool {
+        // `c[0]` is the highest column, the first the sweep takes.
+        let c: [(usize, &[f64]); PANEL] = std::array::from_fn(|m| self.run(j + PANEL - 1 - m));
+        let mut t = [0.0; PANEL];
+        for m in 0..PANEL {
+            let row = j + PANEL - 1 - m;
+            let mut v = x[row];
+            for q in 0..m {
+                v -= c[q].1[row - c[q].0] * t[q];
+            }
+            v /= diag[row];
+            if v == 0.0 {
+                return false;
+            }
+            t[m] = v;
+        }
+        for (m, &v) in t.iter().enumerate() {
+            x[j + PANEL - 1 - m] = v;
+        }
+        let from = c[0].0;
+        let a: [&[f64]; PANEL] = std::array::from_fn(|m| &c[m].1[from - c[m].0..j - c[m].0]);
+        update4(&mut x[from..j], a, t);
+        for m in 1..PANEL {
+            let (s, v) = c[m];
+            for (xi, &aij) in x[s..from].iter_mut().zip(v) {
+                *xi -= aij * t[m];
+            }
+        }
+        true
     }
 
     /// `x[i] -= a_ij * xj` over column `j`'s stored entries — the scatter both sweeps share.
@@ -189,6 +305,16 @@ impl Runs {
                 *xi -= a * xj;
             }
         }
+    }
+}
+
+/// `x -= a[0] t[0]`, then `a[1] t[1]`, and so on, in that order for every entry.
+#[inline]
+fn update4(x: &mut [f64], a: [&[f64]; PANEL], t: [f64; PANEL]) {
+    let n = x.len();
+    let (a0, a1, a2, a3) = (&a[0][..n], &a[1][..n], &a[2][..n], &a[3][..n]);
+    for (i, xi) in x.iter_mut().enumerate() {
+        *xi = *xi - a0[i] * t[0] - a1[i] * t[1] - a2[i] * t[2] - a3[i] * t[3];
     }
 }
 
@@ -443,19 +569,35 @@ impl SparseLu {
         }
 
         // Forward: L is unit lower triangular, its diagonal implicit and absent from storage.
-        for j in 0..n {
+        let mut j = 0;
+        while j < n {
+            if self.l_runs.panel[j] && self.l_runs.forward_panel(j, &mut x) {
+                j += PANEL;
+                continue;
+            }
             let xj = x[j];
             if xj != 0.0 {
                 self.l_runs.eliminate(j, xj, &mut x);
             }
+            j += 1;
         }
         // Back: U's diagonal is the LAST entry pushed in each column, by construction above.
-        for j in (0..n).rev() {
+        let mut left = n;
+        while left > 0 {
+            if left >= PANEL && self.u_runs.panel[left - PANEL] {
+                let first = left - PANEL;
+                if self.u_runs.backward_panel(first, &self.u_diag, &mut x) {
+                    left = first;
+                    continue;
+                }
+            }
+            let j = left - 1;
             x[j] /= self.u_diag[j];
             let xj = x[j];
             if xj != 0.0 {
                 self.u_runs.eliminate(j, xj, &mut x);
             }
+            left -= 1;
         }
         if self.reordered {
             let mut out = vec![0.0f64; n];
@@ -509,8 +651,9 @@ fn spsolve_column(
         }
         let xj = x[i];
         if xj != 0.0 {
-            for q in l.indptr[j]..l.indptr[j + 1] {
-                x[l.indices[q]] -= l.data[q] * xj;
+            let col = l.indptr[j]..l.indptr[j + 1];
+            for (&r, &v) in l.indices[col.clone()].iter().zip(&l.data[col]) {
+                x[r] -= v * xj;
             }
         }
     }
@@ -544,20 +687,20 @@ fn dfs(
         let j = pinv[i];
         let mut descended = false;
         if j != usize::MAX {
-            while next[head] < l.indptr[j + 1] {
-                let child = l.indices[next[head]];
-                next[head] += 1;
-                if !marked[child] {
-                    marked[child] = true;
-                    head += 1;
-                    stack[head] = child;
-                    next[head] = match pinv[child] {
-                        usize::MAX => usize::MAX,
-                        cj => l.indptr[cj],
-                    };
-                    descended = true;
-                    break;
-                }
+            // Most of a filled column is already marked, so skip to the first entry that is not.
+            let from = next[head];
+            let rest = &l.indices[from..l.indptr[j + 1]];
+            if let Some(skip) = rest.iter().position(|&c| !marked[c]) {
+                let child = rest[skip];
+                next[head] = from + skip + 1;
+                marked[child] = true;
+                head += 1;
+                stack[head] = child;
+                next[head] = match pinv[child] {
+                    usize::MAX => usize::MAX,
+                    cj => l.indptr[cj],
+                };
+                descended = true;
             }
         }
         if !descended {
@@ -707,6 +850,8 @@ mod tests {
             plate.l_runs.start.len() < plate.nnz().0,
             "runs, not singletons"
         );
+        let panels = |r: &Runs| r.panel.iter().filter(|&&p| p).count();
+        assert!(panels(&plate.l_runs) > 500 && panels(&plate.u_runs) > 500);
         assert_bitwise("plate-shaped", &plate);
         assert_bitwise("beam-shaped", &beam);
 
@@ -727,6 +872,12 @@ mod tests {
             "a shuffled order must leave some column in more than one run"
         );
         assert_bitwise("reordered plate-shaped", &reordered);
+
+        // Sizes around the panel width, where a panel can meet either end of the matrix.
+        for n in 1..=11 {
+            let small = SparseLu::factor(&implicit_system(n, 1, 0.8)).expect("SPD");
+            assert_bitwise("small beam", &small);
+        }
 
         // Strict pivoting on an unsymmetric matrix, so `pinv` is not the identity either.
         let m = 40;

@@ -33,6 +33,8 @@
 //! contracted index, which is what SciPy's kernel does, and the resulting `data` is asserted equal
 //! to SciPy's bit-for-bit.
 
+use std::sync::OnceLock;
+
 /// Why a raw CSR triple could not be taken verbatim — see
 /// [`Csr::from_arrays_preserving_order`].
 ///
@@ -78,7 +80,7 @@ impl std::fmt::Display for RawCsrError {
 }
 
 /// A sparse matrix in canonical compressed-sparse-row form.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Csr {
     nrows: usize,
     ncols: usize,
@@ -87,6 +89,43 @@ pub struct Csr {
     /// Column index per stored value; ascending within each row.
     indices: Vec<usize>,
     data: Vec<f64>,
+    /// How [`Csr::matvec`] walks this matrix, worked out the first time it is asked. Derived from
+    /// the fields above, which nothing changes after construction, so equality ignores it.
+    plan: OnceLock<Plan>,
+}
+
+impl PartialEq for Csr {
+    fn eq(&self, other: &Csr) -> bool {
+        (self.nrows, self.ncols) == (other.nrows, other.ncols)
+            && self.indptr == other.indptr
+            && self.indices == other.indices
+            && self.data == other.data
+    }
+}
+
+/// Rows [`Csr::matvec`] computes side by side.
+const LANES: usize = 8;
+
+/// The rows of a matrix, split for [`Csr::matvec`] into groups of [`LANES`] stencil rows and the
+/// rest.
+///
+/// A grid operator's interior rows repeat one stencil: row `i + 1` holds row `i`'s columns moved
+/// on by one. A group of such rows can be computed together, each row summing its own products in
+/// its own stored order, which is what makes the result the plain loop's to the bit.
+#[derive(Clone, Debug, Default)]
+struct Plan {
+    groups: Vec<Group>,
+    /// The groups' values, entry by entry: entry `p` of all [`LANES`] rows, then entry `p + 1`.
+    vals: Vec<[f64; LANES]>,
+}
+
+/// Rows `first..first + count`: one stencil group when `at` is set, plain rows otherwise.
+#[derive(Clone, Debug)]
+struct Group {
+    first: usize,
+    count: usize,
+    /// Where in [`Plan::vals`] a stencil group's entries start.
+    at: Option<usize>,
 }
 
 impl Csr {
@@ -125,6 +164,7 @@ impl Csr {
             indptr,
             indices,
             data,
+            plan: OnceLock::new(),
         }
     }
 
@@ -168,6 +208,7 @@ impl Csr {
             indptr,
             indices,
             data,
+            plan: OnceLock::new(),
         }
     }
 
@@ -245,6 +286,7 @@ impl Csr {
             indptr,
             indices,
             data,
+            plan: OnceLock::new(),
         })
     }
 
@@ -311,6 +353,7 @@ impl Csr {
             indptr: self.indptr.clone(),
             indices: self.indices.clone(),
             data: self.data.iter().map(|v| v * s).collect(),
+            plan: OnceLock::new(),
         }
     }
 
@@ -544,6 +587,7 @@ impl Csr {
             indptr,
             indices,
             data,
+            plan: OnceLock::new(),
         }
     }
 
@@ -614,15 +658,71 @@ impl Csr {
     /// If `v` does not have `ncols` entries.
     pub fn matvec(&self, v: &[f64]) -> Vec<f64> {
         assert_eq!(v.len(), self.ncols, "matvec length mismatch");
-        (0..self.nrows)
-            .map(|i| {
-                let mut acc = 0.0;
-                for p in self.indptr[i]..self.indptr[i + 1] {
-                    acc += self.data[p] * v[self.indices[p]];
+        let plan = self.plan.get_or_init(|| self.plan());
+        let mut out = vec![0.0; self.nrows];
+        for g in &plan.groups {
+            let rows = g.first..g.first + g.count;
+            let Some(at) = g.at else {
+                for (o, i) in out[rows.clone()].iter_mut().zip(rows) {
+                    let row = self.indptr[i]..self.indptr[i + 1];
+                    let mut acc = 0.0;
+                    for (&x, &j) in self.data[row.clone()].iter().zip(&self.indices[row]) {
+                        acc += x * v[j];
+                    }
+                    *o = acc;
                 }
-                acc
-            })
-            .collect()
+                continue;
+            };
+            let cols = &self.indices[self.indptr[g.first]..self.indptr[g.first + 1]];
+            let mut acc = [0.0; LANES];
+            for (d, &j) in plan.vals[at..at + cols.len()].iter().zip(cols) {
+                let x: &[f64; LANES] = v[j..j + LANES].try_into().expect("LANES long");
+                for l in 0..LANES {
+                    acc[l] += d[l] * x[l];
+                }
+            }
+            out[rows].copy_from_slice(&acc);
+        }
+        out
+    }
+
+    /// Group the rows for [`Csr::matvec`].
+    fn plan(&self) -> Plan {
+        let row = |i: usize| &self.indices[self.indptr[i]..self.indptr[i + 1]];
+        let follows = |i: usize| {
+            let (a, b) = (row(i), row(i + 1));
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x + 1 == *y)
+        };
+        let mut plan = Plan::default();
+        let mut i = 0;
+        while i < self.nrows {
+            let mut run = 1;
+            while run < LANES && i + run < self.nrows && follows(i + run - 1) {
+                run += 1;
+            }
+            if run == LANES {
+                plan.groups.push(Group {
+                    first: i,
+                    count: LANES,
+                    at: Some(plan.vals.len()),
+                });
+                for p in 0..row(i).len() {
+                    let entry = std::array::from_fn(|l| self.data[self.indptr[i + l] + p]);
+                    plan.vals.push(entry);
+                }
+            } else {
+                match plan.groups.last_mut() {
+                    Some(g) if g.at.is_none() => g.count += run,
+                    _ => plan.groups.push(Group {
+                        first: i,
+                        count: run,
+                        at: None,
+                    }),
+                }
+            }
+            i += run;
+        }
+        plan
     }
 
     /// The stored value at `(i, j)`, or `0.0` — a test convenience, linear in the row's width.
@@ -826,6 +926,60 @@ mod tests {
         assert_eq!(Csr::identity(5).matmul(&a).data(), a.data());
         assert_eq!(a.matmul(&Csr::identity(5)).data(), a.data());
         assert_eq!(Csr::identity(3).kron(&a).nnz(), 3 * a.nnz());
+    }
+
+    /// The plain loop [`Csr::matvec`] replaced.
+    fn row_by_row(m: &Csr, v: &[f64]) -> Vec<f64> {
+        (0..m.nrows)
+            .map(|i| {
+                let mut acc = 0.0;
+                for p in m.indptr[i]..m.indptr[i + 1] {
+                    acc += m.data[p] * v[m.indices[p]];
+                }
+                acc
+            })
+            .collect()
+    }
+
+    #[test]
+    fn matvec_is_the_plain_loop_to_the_bit() {
+        // Two grid biharmonics (long stencil runs, broken at every grid line), a matrix with no
+        // runs at all, a rectangular one, and an empty row between two runs.
+        let lap = |nx: usize, ny: usize| {
+            Csr::identity(ny)
+                .kron(&tri(nx))
+                .add(&tri(ny).kron(&Csr::identity(nx)))
+        };
+        let (a, b) = (lap(37, 11), lap(9, 9));
+        let shuffled: Vec<usize> = (0..81).map(|i| i * 16 % 81).collect();
+        let mut gap: Vec<Vec<(usize, f64)>> =
+            (0..30).map(|i| vec![(i, 1.5), (i + 2, -0.1)]).collect();
+        gap[13].clear();
+        let cases = [
+            a.matmul(&a),
+            b.matmul(&b),
+            b.matmul(&b).permute_symmetric(&shuffled),
+            Csr::from_rows(30, 32, gap),
+            tri(LANES),
+            tri(1),
+        ];
+        let mut grouped = 0;
+        for m in &cases {
+            let v: Vec<f64> = (0..m.ncols)
+                .map(|i| match i % 11 {
+                    3 => 0.0,
+                    7 => -0.0,
+                    _ => ((i * i) as f64 * 0.7311).sin() * 10f64.powi(i as i32 % 9 - 4),
+                })
+                .collect();
+            let (got, want) = (m.matvec(&v), row_by_row(m, &v));
+            assert_eq!(got.len(), want.len());
+            for (g, w) in got.iter().zip(&want) {
+                assert_eq!(g.to_bits(), w.to_bits());
+            }
+            grouped += m.plan().vals.len();
+        }
+        assert!(grouped > 300, "the fixtures must reach the grouped rows");
     }
 
     #[test]

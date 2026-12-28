@@ -25,7 +25,7 @@ crates/
   physsynth-analysis/  # analytic oracles (modal frequencies) + spectral partial detection
   physsynth-viewer/    # the web viewer's server; examples under crates/*/examples/
 web/static/            # the viewer's browser front-end (served by crates/physsynth-viewer)
-scripts/               # the low-priority, parallel test runner and its quick-lane skip list
+scripts/               # the parallel test runners and the Windows quick lane's skip list
 docs/dev/              # per-feature dev-docs (plan / context / tasks)
 ```
 
@@ -56,6 +56,9 @@ powershell -File scripts/cargo-test-nice.ps1          # quick lane
 powershell -File scripts/cargo-test-nice.ps1 -Full    # before a commit
 ```
 
+On Linux and macOS, `scripts/cargo-test-parallel.sh` (or `... debug`) runs everything `cargo test`
+does, with the test binaries side by side instead of one after another.
+
 ## Measurements outside the test suite
 
 The matplotlib diagnostics are gone (retirement plan §22): every number they printed is asserted by
@@ -82,6 +85,14 @@ compute. It shows orbits instead — including one thing no other model here can
 ```bash
 cargo run --release -p physsynth-viewer -- serve    # then open http://127.0.0.1:8000
 ```
+
+The page has two views of the same renders. **Play** is for musicians: a list of ready sounds,
+pitch typed as a note or in Hz, a piano keyboard (mouse, touch, computer keys or MIDI), the waveform,
+WAV download, saved sounds and shareable links. A key either replays the finished sound faster or
+slower, as a sampler does, or — with *Set pitch* — computes the real note; the page says which.
+**Lab** shows every parameter and the accuracy, energy and spectrum measurements. `?view=lab` or
+`?view=play` opens one directly. The front-end is `web/static/app.js` (controls, drawing, transport)
+and `studio.js` (the Play view, keyboard and sounds).
 
 On Windows, double-click `start-viewer.cmd` instead: it builds, starts the server and opens the
 browser (or just opens the browser if the viewer is already running). Close its window to stop it.

@@ -730,37 +730,83 @@ pub fn node_index_raw(point: [f64; 3], h: f64) -> [i64; 3] {
 /// NumPy's spelling is `dx / wx + dy / wy + dz / wz`, which is `((dx/wx) + (dy/wy)) + (dz/wz)`
 /// elementwise — three divisions and two additions per node, in that association. No reduction.
 pub fn divergence(p: &Params, ux: &[f64], uy: &[f64], uz: &[f64]) -> Vec<f64> {
+    let mut out = Vec::new();
+    divergence_into(p, ux, uy, uz, &mut out);
+    out
+}
+
+/// [`divergence`] into a buffer the caller keeps, one grid row at a time: which faces a node has
+/// is settled per row (per node only along `z`), so each row is a loop over slices.
+fn divergence_into(p: &Params, ux: &[f64], uy: &[f64], uz: &[f64], out: &mut Vec<f64>) {
     let shape = p.p_shape();
-    let mut out = vec![0.0; shape[0] * shape[1] * shape[2]];
-    let us = [p.u_shape(0), p.u_shape(1), p.u_shape(2)];
-    let u = [ux, uy, uz];
-    for i in 0..shape[0] {
-        for j in 0..shape[1] {
-            for kk in 0..shape[2] {
-                let node = [i, j, kk];
-                let mut acc = 0.0;
-                for axis in 0..3 {
-                    let mut d = 0.0;
-                    if node[axis] < us[axis][axis] {
-                        d += u[axis][flat(us[axis], node[0], node[1], node[2])];
-                    }
-                    if node[axis] > 0 {
-                        let mut m = node;
-                        m[axis] -= 1;
-                        d -= u[axis][flat(us[axis], m[0], m[1], m[2])];
-                    }
-                    let term = d / p.w[axis][node[axis]];
-                    if axis == 0 {
-                        acc = term;
-                    } else {
-                        acc += term;
-                    }
-                }
-                out[flat(shape, i, j, kk)] = acc;
+    let [nx, ny, nz] = shape;
+    out.resize(nx * ny * nz, 0.0);
+    let (sx, sy, sz) = (p.u_shape(0), p.u_shape(1), p.u_shape(2));
+    // `0.0 + a - b`, zero first: a lone `-0.0` face reads `+0.0`, as the per-node sum always did.
+    let set = |row: &mut [f64], hi: Option<&[f64]>, lo: Option<&[f64]>, w: f64| match (hi, lo) {
+        (Some(a), Some(b)) => {
+            for ((o, &a), &b) in row.iter_mut().zip(a).zip(b) {
+                *o = (0.0 + a - b) / w;
             }
         }
+        (Some(a), None) => {
+            for (o, &a) in row.iter_mut().zip(a) {
+                *o = (0.0 + a) / w;
+            }
+        }
+        (None, Some(b)) => {
+            for (o, &b) in row.iter_mut().zip(b) {
+                *o = (0.0 - b) / w;
+            }
+        }
+        (None, None) => row.fill(0.0 / w),
+    };
+    let add = |row: &mut [f64], hi: Option<&[f64]>, lo: Option<&[f64]>, w: f64| match (hi, lo) {
+        (Some(a), Some(b)) => {
+            for ((o, &a), &b) in row.iter_mut().zip(a).zip(b) {
+                *o += (0.0 + a - b) / w;
+            }
+        }
+        (Some(a), None) => {
+            for (o, &a) in row.iter_mut().zip(a) {
+                *o += (0.0 + a) / w;
+            }
+        }
+        (None, Some(b)) => {
+            for (o, &b) in row.iter_mut().zip(b) {
+                *o += (0.0 - b) / w;
+            }
+        }
+        (None, None) => {
+            for o in row {
+                *o += 0.0 / w;
+            }
+        }
+    };
+    for (r, row) in out.chunks_exact_mut(nz).enumerate() {
+        let (i, j) = (r / ny, r % ny);
+        let x = |i: usize| &ux[flat(sx, i, j, 0)..][..nz];
+        let hi = (i < sx[0]).then(|| x(i));
+        let lo = (i > 0).then(|| x(i - 1));
+        set(row, hi, lo, p.w[0][i]);
+        let y = |j: usize| &uy[flat(sy, i, j, 0)..][..nz];
+        let hi = (j < sy[1]).then(|| y(j));
+        let lo = (j > 0).then(|| y(j - 1));
+        add(row, hi, lo, p.w[1][j]);
+        // Along z the face pair moves with the node; the two ends have one face each.
+        let z = &uz[flat(sz, i, j, 0)..][..sz[2]];
+        let wz = &p.w[2];
+        let last = nz - 1;
+        if last == 0 {
+            row[0] += 0.0 / wz[0];
+            continue;
+        }
+        row[0] += (0.0 + z[0]) / wz[0];
+        for ((o, f), &w) in row[1..last].iter_mut().zip(z.windows(2)).zip(&wz[1..last]) {
+            *o += (0.0 + f[1] - f[0]) / w;
+        }
+        row[last] += (0.0 - z[last - 1]) / wz[last];
     }
-    out
 }
 
 /// One momentum half-step `u^{+1/2} = u^{-1/2} - (k / (rho0 h)) grad p`, per axis.
@@ -774,28 +820,42 @@ pub fn momentum(
     u_prev: [&[f64]; 3],
     cuts: &[Vec<usize>; 3],
 ) -> [Vec<f64>; 3] {
-    let c = p.k / (p.rho0 * p.h);
-    let shape = p.p_shape();
     let mut out: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    for axis in 0..3 {
+    momentum_into(p, pressure, u_prev, cuts, &mut out);
+    out
+}
+
+/// [`momentum`] into buffers the caller keeps, a row at a time.
+fn momentum_into(
+    p: &Params,
+    pressure: &[f64],
+    u_prev: [&[f64]; 3],
+    cuts: &[Vec<usize>; 3],
+    out: &mut [Vec<f64>; 3],
+) {
+    let c = p.k / (p.rho0 * p.h);
+    let [_, ny, nz] = p.p_shape();
+    for (axis, buf) in out.iter_mut().enumerate() {
         let us = p.u_shape(axis);
-        let mut buf = vec![0.0; us[0] * us[1] * us[2]];
-        for i in 0..us[0] {
-            for j in 0..us[1] {
-                for kk in 0..us[2] {
-                    let mut hi = [i, j, kk];
-                    hi[axis] += 1;
-                    let d = pressure[flat(shape, hi[0], hi[1], hi[2])]
-                        - pressure[flat(shape, i, j, kk)];
-                    let idx = flat(us, i, j, kk);
-                    buf[idx] = u_prev[axis][idx] - c * d;
-                }
+        buf.resize(us[0] * us[1] * us[2], 0.0);
+        // How far on the node across a face lies, and how many faces a row of them has.
+        let (ahead, len) = ([ny * nz, nz, 1][axis], us[2]);
+        if len == 0 {
+            continue;
+        }
+        let rows = buf
+            .chunks_exact_mut(len)
+            .zip(u_prev[axis].chunks_exact(len));
+        for (r, (row, was)) in rows.enumerate() {
+            let at = (r / us[1] * ny + r % us[1]) * nz;
+            let lo = &pressure[at..at + len];
+            let hi = &pressure[at + ahead..at + ahead + len];
+            for (((o, &u), &a), &b) in row.iter_mut().zip(was).zip(hi).zip(lo) {
+                *o = u - c * (a - b);
             }
         }
-        out[axis] = buf;
     }
-    apply_cut(&mut out, cuts);
-    out
+    apply_cut(out, cuts);
 }
 
 /// Zero the cut faces of a `(ux, uy, uz)` triple, in place — `O(cut faces)`.
@@ -999,8 +1059,8 @@ pub fn inject_port(p: &Params, p_next: &mut [f64], nodes: &[usize], w: &[f64], q
 /// would be `D + (f0 + f1)` — a different association, on a running accumulator. It costs nothing
 /// to get right and the alternative is a claim in a comment that is quietly false.
 pub fn apply_walls(p: &Params, p_next: &mut [f64], p_old: &[f64], dissipated: &mut f64) {
-    for (i, pn) in p_next.iter_mut().enumerate() {
-        *pn = (*pn - p.beta[i] * p_old[i]) / (1.0 + p.beta[i]);
+    for ((pn, &beta), &po) in p_next.iter_mut().zip(&p.beta).zip(p_old) {
+        *pn = (*pn - beta * po) / (1.0 + beta);
     }
     for (i, &o) in p.open.iter().enumerate() {
         if o {
@@ -1184,6 +1244,8 @@ pub struct AirBox {
     /// makes the mark stale the moment the room is restarted. Same behaviour, no back-reference —
     /// see [`crate::airbox_port::RoomPort::require_ready`].
     pub epoch: u64,
+    /// The pressure buffer the next step is written into, kept so a step allocates nothing.
+    spare: Vec<f64>,
 }
 
 impl AirBox {
@@ -1196,6 +1258,7 @@ impl AirBox {
         ];
         AirBox {
             pressure: vec![0.0; p.n_nodes()],
+            spare: Vec::new(),
             u_prev: u.clone(),
             u,
             cuts: [Vec::new(), Vec::new(), Vec::new()],
@@ -1258,8 +1321,12 @@ impl AirBox {
     /// two-source scene expressible.
     pub fn step(&mut self) {
         let queued = !self.pending.is_empty() || !self.pending_ports.is_empty();
-        let div = divergence(&self.p, &self.u[0], &self.u[1], &self.u[2]);
-        let mut p_next = pressure_step(&self.p, &self.pressure, &div);
+        // [`divergence`], then [`pressure_step`] over it in the same buffer.
+        let mut p_next = std::mem::take(&mut self.spare);
+        divergence_into(&self.p, &self.u[0], &self.u[1], &self.u[2], &mut p_next);
+        for (d, &po) in p_next.iter_mut().zip(&self.pressure) {
+            *d = po - self.p.gain * *d;
+        }
         if queued {
             inject_scalar(&self.p, &mut p_next, &self.pending);
             for inj in &self.pending_ports {
@@ -1282,14 +1349,16 @@ impl AirBox {
             self.pending.clear();
             self.pending_ports.clear();
         }
-        let u_next = momentum(
+        // The older velocity is finished with, so the next one is written over it.
+        momentum_into(
             &self.p,
             &p_next,
             [&self.u[0], &self.u[1], &self.u[2]],
             &self.cuts,
+            &mut self.u_prev,
         );
-        self.u_prev = std::mem::replace(&mut self.u, u_next);
-        self.pressure = p_next;
+        std::mem::swap(&mut self.u, &mut self.u_prev);
+        self.spare = std::mem::replace(&mut self.pressure, p_next);
         self.n += 1;
     }
 
@@ -2188,5 +2257,108 @@ mod tests {
         };
         let (coarse, fine) = (worst(32), worst(48));
         assert!(fine < coarse, "coarse {coarse:e} -> fine {fine:e}");
+    }
+
+    // The row-wise kernels claim the per-node loops' bits; the loops, verbatim, are the reference.
+
+    fn ref_divergence(p: &Params, ux: &[f64], uy: &[f64], uz: &[f64]) -> Vec<f64> {
+        let shape = p.p_shape();
+        let mut out = vec![0.0; shape[0] * shape[1] * shape[2]];
+        let us = [p.u_shape(0), p.u_shape(1), p.u_shape(2)];
+        let u = [ux, uy, uz];
+        for i in 0..shape[0] {
+            for j in 0..shape[1] {
+                for kk in 0..shape[2] {
+                    let node = [i, j, kk];
+                    let mut acc = 0.0;
+                    for axis in 0..3 {
+                        let mut d = 0.0;
+                        if node[axis] < us[axis][axis] {
+                            d += u[axis][flat(us[axis], node[0], node[1], node[2])];
+                        }
+                        if node[axis] > 0 {
+                            let mut m = node;
+                            m[axis] -= 1;
+                            d -= u[axis][flat(us[axis], m[0], m[1], m[2])];
+                        }
+                        let term = d / p.w[axis][node[axis]];
+                        if axis == 0 {
+                            acc = term;
+                        } else {
+                            acc += term;
+                        }
+                    }
+                    out[flat(shape, i, j, kk)] = acc;
+                }
+            }
+        }
+        out
+    }
+
+    fn ref_momentum(
+        p: &Params,
+        pressure: &[f64],
+        u_prev: [&[f64]; 3],
+        cuts: &[Vec<usize>; 3],
+    ) -> [Vec<f64>; 3] {
+        let c = p.k / (p.rho0 * p.h);
+        let shape = p.p_shape();
+        let mut out: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for axis in 0..3 {
+            let us = p.u_shape(axis);
+            let mut buf = vec![0.0; us[0] * us[1] * us[2]];
+            for i in 0..us[0] {
+                for j in 0..us[1] {
+                    for kk in 0..us[2] {
+                        let mut hi = [i, j, kk];
+                        hi[axis] += 1;
+                        let d = pressure[flat(shape, hi[0], hi[1], hi[2])]
+                            - pressure[flat(shape, i, j, kk)];
+                        let idx = flat(us, i, j, kk);
+                        buf[idx] = u_prev[axis][idx] - c * d;
+                    }
+                }
+            }
+            out[axis] = buf;
+        }
+        apply_cut(&mut out, cuts);
+        out
+    }
+
+    #[test]
+    fn the_row_kernels_match_the_node_loops_bit_for_bit() {
+        let fill = |n: usize, seed: usize| -> Vec<f64> {
+            (0..n)
+                .map(|i| match (i + seed) % 13 {
+                    4 => -0.0,
+                    9 => 0.0,
+                    r => ((i * 31 + seed) as f64 * 0.377).sin() * 10f64.powi(r as i32 - 6),
+                })
+                .collect()
+        };
+        for n in [[1, 1, 1], [1, 4, 2], [5, 1, 3], [6, 7, 1], [4, 5, 9]] {
+            let p = {
+                let h = 0.05;
+                let l = n.map(|c: usize| c as f64 * h);
+                Params::new(l, 20_000.0, h, rigid(), None, RHO0_AIR, C0_AIR).unwrap()
+            };
+            let u: [Vec<f64>; 3] = std::array::from_fn(|a| fill(p.n_faces(a), 5 * a + 1));
+            let pr = fill(p.n_nodes(), 17);
+            let cuts = [vec![0], Vec::new(), vec![p.n_faces(2) - 1]];
+            let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(
+                bits(&divergence(&p, &u[0], &u[1], &u[2])),
+                bits(&ref_divergence(&p, &u[0], &u[1], &u[2])),
+                "divergence {n:?}"
+            );
+            let slices = [&u[0][..], &u[1][..], &u[2][..]];
+            let (got, want) = (
+                momentum(&p, &pr, slices, &cuts),
+                ref_momentum(&p, &pr, slices, &cuts),
+            );
+            for axis in 0..3 {
+                assert_eq!(bits(&got[axis]), bits(&want[axis]), "momentum {n:?} {axis}");
+            }
+        }
     }
 }

@@ -1,7 +1,7 @@
 //! Headless-browser check of the web viewer: what the page RENDERED, not what the server sent.
 //!
 //! The payload tests prove the data is right; this proves the page drew it. It drives a real Chrome
-//! over the DevTools protocol, loads the running viewer with a `?model=â¦&domain=â¦` deep link per
+//! over the DevTools protocol, loads the running viewer with a `?model=…&domain=…` deep link per
 //! case, waits for the page's own "ok" status, then reads the rendered read-outs and samples the
 //! main canvas's pixels (a byte-order bug paints background only, or uniform garbage). A screenshot
 //! is saved per case.
@@ -31,7 +31,7 @@
 //! `tests/deps.rs` walks only the dependencies the viewer SHIPS, so its whole tree would go
 //! unreviewed. What this needs is small: one handshake, masked text frames out, text frames in
 //! (possibly fragmented), and a pong for a ping. The same judgement as the server's: `std::net`,
-//! no framework (retirement plan Â§6.1, Â§23.19).
+//! no framework (retirement plan §6.1, §23.19).
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -69,7 +69,7 @@ const PROBE: &str = r"
     energy: document.getElementById('energy-readout').textContent,
     diag2: document.getElementById('partials-readout').textContent,
     horizon: (document.getElementById('horizon').hidden ? '(hidden)'
-              : document.getElementById('horizon-badge').textContent + ' â '
+              : document.getElementById('horizon-badge').textContent + ' — '
                 + document.getElementById('horizon-line').textContent),
     urlNotes: (window.__urlParamNotes || []).join(' | '),
     tuning: (document.getElementById('tuning-hint') || {}).textContent || '',
@@ -84,8 +84,52 @@ const PROBE: &str = r"
 })()
 ";
 
+/// Run once, on the last case's page: no render, only the controls. For every ordered pair of
+/// models, the second must open with the same sliders after a visit to the first (every regime of
+/// it) as on a fresh page; and the link to each model's page, with every shown slider moved, must
+/// give the same request back. Answers the list of what differs.
+const CONTROLS_PROBE: &str = r"
+(function () {
+  autoRender.checked = false;
+  const fire = (el) => el.dispatchEvent(new Event('change'));
+  const shown = () => Object.keys(sliders).filter((k) => !sliders[k].closest('[hidden]'));
+  const look = () => {
+    const o = {};
+    for (const k of shown()) {
+      const s = sliders[k];
+      o[k] = [s.value, s.min, s.max, s.step, unitOf[k], fixedOf[k]].join('|');
+    }
+    return o;
+  };
+  const visit = (m) => { modelSel.value = m; fire(modelSel); };
+  const models = [...modelSel.options].map((o) => o.value);
+  const fresh = {}, bad = new Set();
+  for (const m of models) { loadQuery(new URLSearchParams('model=' + m)); fresh[m] = look(); }
+  for (const a of models) for (const b of models) {
+    if (a === b) continue;
+    loadQuery(new URLSearchParams('model=' + a));
+    if (DOMAIN_MODELS.includes(a)) {
+      for (const d of [...domainSel.options].map((o) => o.value)) { domainSel.value = d; fire(domainSel); }
+    }
+    visit(b);
+    if (DOMAIN_MODELS.includes(b)) { domainSel.selectedIndex = 0; fire(domainSel); }
+    const now = look();
+    for (const k in fresh[b]) if (now[k] !== fresh[b][k]) bad.add('leak ' + a + ' -> ' + b + ': ' + k);
+  }
+  for (const m of models) {
+    loadQuery(new URLSearchParams('model=' + m));
+    for (const k of shown()) setSlider(k, +sliders[k].min + 0.37 * (sliders[k].max - sliders[k].min));
+    const before = JSON.stringify(look());
+    loadQuery(currentQuery());
+    if (JSON.stringify(look()) !== before) bad.add('link: ' + m);
+  }
+  clearTimeout(autoTimer);
+  return JSON.stringify({ models: models.length, bad: [...bad] });
+})()
+";
+
 /// What the second diagnostic panel may have decided about the horizon. The vocabulary lives in
-/// two files â `markHorizon` in `web/static/app.js` emits it, this grades it â so
+/// two files — `markHorizon` in `web/static/app.js` emits it, this grades it — so
 /// `tests/front_end.rs` asserts the two agree; a reason this set does not know fails LOUDLY.
 const HORIZON_MARK_REASONS: &[&str] =
     &["refused", "whole-grid", "off-panel", "zero-modes", "drawn"];
@@ -168,7 +212,7 @@ const CASES: &[(&str, &str)] = &[
     ),
     ("plate_free", "model=plate&domain=free"),
     // The only 2-D field with a NON-CONVEX mask: what a headless render sees and a payload test
-    // cannot is the outline actually painted â masked exterior, both bouts, the waist between.
+    // cannot is the outline actually painted — masked exterior, both bouts, the waist between.
     // N and mu are pinned low because the claim sweep is ~24 eigensolves on top of the audio run.
     (
         "plate_guitar",
@@ -257,14 +301,14 @@ const CASES: &[(&str, &str)] = &[
     ),
     ("airload", "model=airload"),
     // The first `dims: 3` field, shipped as a slice set. Plane buffers are C order (nv fastest), and
-    // a front-end decoding them u-fastest TRANSPOSES the picture â plausible banding, not an error.
+    // a front-end decoding them u-fastest TRANSPOSES the picture — plausible banding, not an error.
     // Only pixels catch that.
     ("airbox", "model=airbox"),
     // The only lossy wall, and the case that proves the zeta slider is reachable.
     ("airbox_absorbing", "model=airbox&domain=absorbing"),
     // A DUAL field pane, reusing the slice decode above in a pane no payload test looks at. Found
     // the hard way: `requestAnimationFrame` does not fire in a background tab, so a correct field
-    // reads as a blank canvas â this driver's own foregrounded load is what makes pixels mean
+    // reads as a blank canvas — this driver's own foregrounded load is what makes pixels mean
     // anything. Kept short: the default 0.12 s render is ~23 s.
     ("vkroom", "model=vkroom&audio_duration=0.02"),
     (
@@ -464,7 +508,7 @@ impl WebSocket {
     }
 }
 
-/// 16 bytes that differ between calls â a WebSocket key and mask need no more than that.
+/// 16 bytes that differ between calls — a WebSocket key and mask need no more than that.
 fn nonce() -> [u8; 16] {
     use std::hash::{BuildHasher, Hasher};
     let mut out = [0u8; 16];
@@ -541,7 +585,7 @@ impl Cdp {
 
 /// The first `page` target on the port, polling until `timeout` is up. Chrome on Windows can
 /// launch through a stub that hands off and exits, so the endpoint is the only thing that means
-/// the browser is up â never the launched process's exit.
+/// the browser is up — never the launched process's exit.
 fn devtools_page(timeout: Duration) -> Option<Value> {
     let end = Instant::now() + timeout;
     loop {
@@ -698,9 +742,12 @@ fn run_case(
     name: &str,
     query: &str,
 ) -> std::io::Result<bool> {
-    cdp.cmd("Page.navigate", json!({"url": format!("{base}/?{query}")}))?;
+    cdp.cmd(
+        "Page.navigate",
+        json!({"url": format!("{base}/?{query}&view=lab")}),
+    )?;
     // Up to ~90 s: the phantom regime's fixed 0.10 s window at fs ~ 159 kHz is ~45 s of Newton
-    // steps. A case failing on "computingâ¦" on a loaded machine is the wait, not the code â check
+    // steps. A case failing on "computing…" on a loaded machine is the wait, not the code — check
     // the render time before suspecting anything else.
     for _ in 0..450 {
         let status = cdp.evaluate("document.getElementById('status').textContent")?;
@@ -968,7 +1015,7 @@ fn run() -> i32 {
         None => {
             println!(
                 "could not reach a DevTools endpoint on :{PORT}. Start a browser yourself and \
-                 re-run â this will attach to it:\n  chrome --headless=new \
+                 re-run — this will attach to it:\n  chrome --headless=new \
                  --remote-debugging-port={PORT} --user-data-dir=<a fresh dir> about:blank"
             );
             2
@@ -982,10 +1029,24 @@ fn run() -> i32 {
                 };
                 cdp.cmd("Page.enable", json!({}))?;
                 cdp.cmd("Runtime.enable", json!({}))?;
-                cases
+                let mut passed = cases
                     .iter()
                     .map(|(n, q)| run_case(&mut cdp, &base, &out, n, q))
-                    .collect()
+                    .collect::<std::io::Result<Vec<bool>>>()?;
+                let probe: Value =
+                    serde_json::from_str(cdp.evaluate(CONTROLS_PROBE)?.as_str().unwrap_or("{}"))?;
+                let bad = probe["bad"].as_array();
+                let ok = probe["models"].as_u64() > Some(20) && bad.is_some_and(|b| b.is_empty());
+                println!(
+                    "\ncontrols: {} models, each after every other, and their links -> {}",
+                    probe["models"],
+                    if ok { "PASS" } else { "FAIL" }
+                );
+                for b in bad.into_iter().flatten() {
+                    println!("  {b}");
+                }
+                passed.push(ok);
+                Ok(passed)
             })();
             match result {
                 Ok(r) => {
