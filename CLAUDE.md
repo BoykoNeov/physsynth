@@ -115,7 +115,8 @@ starting with one done deeply, expanding in breadth and depth. Interactive, beau
 
 The first milestone — the ideal string *plus the rig that measures its deviation from theory*
 (`HANDOFF.md` §10) — was done long ago, and that pattern is how every model since was added: a
-model ships with its validation harness, not after it. Nothing is queued. Direction is the
+model ships with its validation harness, not after it. In progress: real losses in the wind tube,
+`docs/dev/wind-loss-plan.md` (the walls are in the core; the open end is next). Direction is the
 human's, drawn from `HANDOFF.md` §12 and `docs/dev/scientific-hurdles.md`.
 
 ## Open decisions — all closed (2026-08-10)
