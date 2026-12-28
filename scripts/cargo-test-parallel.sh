@@ -33,7 +33,7 @@ grep '"reason":"compiler-artifact"' "$LOGS/build.json" | grep '"test":true},"fea
   | sed -n 's/.*"manifest_path":"\([^"]*\)\/Cargo.toml".*"target":{[^}]*"name":"\([^"]*\)".*"executable":"\([^"]*\)".*/\1	\2	\3/p' \
   | while IFS=$'\t' read -r dir name exe; do
       key="$(basename "$dir").$name"
-      was=$(awk -v k="$key" '$1 == k { print $2 }' "$seconds_file")
+      was=$(awk -v k="$key" '$1 == k { print $2; exit }' "$seconds_file")
       printf '%s\t%s\t%s\t%s\n' "${was:-99999}" "$dir" "$key" "$exe"
     done | sort -rn > "$LOGS/queue"
 count=$(wc -l < "$LOGS/queue" | tr -d ' ')
