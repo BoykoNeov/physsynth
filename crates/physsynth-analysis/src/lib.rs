@@ -87,3 +87,4 @@ pub mod modal;
 pub mod radiation;
 pub mod rotating_wave;
 pub mod spectrum;
+pub mod tube;
