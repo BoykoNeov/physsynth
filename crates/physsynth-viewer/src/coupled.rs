@@ -215,7 +215,7 @@ fn runs_note(runs: i64) -> &'static str {
 /// when the wolf toggle says so.
 pub fn tune<R: Coupled>(
     t: &Targets,
-    build: impl Fn(f64, f64) -> Option<R>,
+    build: impl Fn(f64, f64) -> Option<R> + Sync,
 ) -> Result<CoupledTuning, Refusal> {
     let tu = tune_coupled(t.f0, t.t60, build).map_err(|e| Refusal::Param(e.to_string()))?;
     if t.refuse_split {

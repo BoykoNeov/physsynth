@@ -146,3 +146,24 @@ fn malformed_requests_are_400_with_kind_request() {
     let (code, _, _) = raw(&addr, big.as_bytes());
     assert_eq!(code, 400); // refused on the header, before reading a byte of it
 }
+
+/// A repeat is answered from the kept render, and a request that differs in one value is not.
+#[test]
+fn a_repeated_render_is_the_same_bytes_and_a_changed_one_is_not() {
+    let addr = start();
+    let ask = |sigma: f64| {
+        let body = format!(r#"{{"model":"ideal","N":32,"audio_duration":0.2,"sigma":{sigma}}}"#);
+        let req = format!(
+            "POST /simulate HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let (code, _, body) = raw(&addr, req.as_bytes());
+        assert_eq!(code, 200);
+        body
+    };
+    let first = ask(1.0);
+    let other = ask(3.0);
+    assert_ne!(first, other);
+    assert_eq!(first, ask(1.0));
+    assert_eq!(other, ask(3.0));
+}

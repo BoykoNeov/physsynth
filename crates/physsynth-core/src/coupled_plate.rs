@@ -269,6 +269,9 @@ struct Mode {
 
 type C = (f64, f64);
 
+/// Modes whose terms are computed together in [`ModalPlateBridge::newton`].
+const BLOCK: usize = 8;
+
 fn cmul(a: C, b: C) -> C {
     (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
 }
@@ -431,14 +434,22 @@ impl<'m> ModalPlateBridge<'m> {
     fn newton(&self, z: C) -> (C, C) {
         let k = self.bridge.timestep();
         let (mut lq, mut s, mut sd) = ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0));
-        for m in &self.coupled {
-            let (qv, qd) = m.q(k, z);
-            let inv = cinv(qv);
-            let t = cmul(qd, inv);
-            lq = (lq.0 + t.0, lq.1 + t.1);
-            s = (s.0 + m.v2 * inv.0, s.1 + m.v2 * inv.1);
-            let u = cmul(qd, cmul(inv, inv));
-            sd = (sd.0 - m.v2 * u.0, sd.1 - m.v2 * u.1);
+        // Each mode's six terms first, a block of modes side by side; then the sums, one mode at a
+        // time in their own order, so the blocks change the speed and not a bit of the result.
+        for modes in self.coupled.chunks(BLOCK) {
+            let mut terms = [[0.0; 6]; BLOCK];
+            for (t, m) in terms.iter_mut().zip(modes) {
+                let (qv, qd) = m.q(k, z);
+                let inv = cinv(qv);
+                let a = cmul(qd, inv);
+                let u = cmul(qd, cmul(inv, inv));
+                *t = [a.0, a.1, m.v2 * inv.0, m.v2 * inv.1, m.v2 * u.0, m.v2 * u.1];
+            }
+            for t in &terms[..modes.len()] {
+                lq = (lq.0 + t[0], lq.1 + t[1]);
+                s = (s.0 + t[2], s.1 + t[3]);
+                sd = (sd.0 - t[4], sd.1 - t[5]);
+            }
         }
         let zs = cmul(z, s);
         let g = (1.0 + self.spring * zs.0, self.spring * zs.1);
@@ -502,10 +513,15 @@ impl Coupled for ModalPlateBridge<'_> {
                 let z = zs[j];
                 let newton = self.newton(z).0;
                 let mut pull = (0.0, 0.0);
-                for (l, &zl) in zs.iter().enumerate() {
-                    if l != j {
-                        let t = cinv((z.0 - zl.0, z.1 - zl.1));
-                        pull = (pull.0 + t.0, pull.1 + t.1);
+                for others in [&zs[..j], &zs[j + 1..]] {
+                    for block in others.chunks(BLOCK) {
+                        let mut terms = [(0.0, 0.0); BLOCK];
+                        for (t, zl) in terms.iter_mut().zip(block) {
+                            *t = cinv((z.0 - zl.0, z.1 - zl.1));
+                        }
+                        for t in &terms[..block.len()] {
+                            pull = (pull.0 + t.0, pull.1 + t.1);
+                        }
                     }
                 }
                 let den = cmul(newton, pull);

@@ -108,7 +108,8 @@ impl std::fmt::Display for EigsError {
             EigsError::Projected(e) => write!(f, "projected eigenproblem failed: {e}"),
             EigsError::NotSymmetric(which) => write!(
                 f,
-                "{which} is not symmetric to {SYMMETRY_TOL:e} of its largest entry; the                  shift-invert Lanczos method needs a symmetric pencil."
+                "{which} is not symmetric to {SYMMETRY_TOL:e} of its largest entry; the \
+                 shift-invert Lanczos method needs a symmetric pencil."
             ),
             EigsError::NotConverged(dim) => write!(
                 f,

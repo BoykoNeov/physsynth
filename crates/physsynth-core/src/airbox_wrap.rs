@@ -73,7 +73,8 @@ impl std::fmt::Display for WrapError {
                 room_fs,
             } => write!(
                 f,
-                "sample-rate mismatch: {label} fs = {} but room fs = {}. The port's solve is a                  single timestep shared by both, so they must agree exactly.",
+                "sample-rate mismatch: {label} fs = {} but room fs = {}. The port's solve is a \
+                 single timestep shared by both, so they must agree exactly.",
                 py_float(*model_fs),
                 py_float(*room_fs),
             ),

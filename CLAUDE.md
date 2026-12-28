@@ -41,7 +41,8 @@ starting with one done deeply, expanding in breadth and depth. Interactive, beau
    (`rust-debug`: core and analysis, because a debug build fires `debug_assert!` and does not let
    LLVM fold a literal exponent, so a test pinning an arithmetic *spelling* only means something
    there); and the exact viewer freeze (`frozen-windows`). Locally:
-   `scripts/cargo-test-nice.ps1` (`-Full` before a commit). `cargo test` also runs the
+   `scripts/cargo-test-nice.ps1` (`-Full` before a commit), or on Linux and macOS
+   `scripts/cargo-test-parallel.sh`, which always runs everything. `cargo test` also runs the
    `mod tests` blocks inside `src/` — count those when asking what covers a module.
 
    **Frozen references** — answers from libraries and code that no longer exist here, recorded

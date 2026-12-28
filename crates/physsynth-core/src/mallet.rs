@@ -1404,7 +1404,10 @@ impl std::fmt::Display for VkContactError {
                 inner_converged: false,
             } => write!(
                 f,
-                "{source} -- but the plate's own iteration did not converge on this step either,                  and that is the likelier cause: the contact residual is built from a field the                  nonlinear solve had not finished computing. Raise couple_max_iter, loosen                  couple_tol, raise the sample rate, or strike less hard."
+                "{source} -- but the plate's own iteration did not converge on this step either, \
+                 and that is the likelier cause: the contact residual is built from a field the \
+                 nonlinear solve had not finished computing. Raise couple_max_iter, loosen \
+                 couple_tol, raise the sample rate, or strike less hard."
             ),
             VkContactError::Solve(e) => write!(f, "{e}"),
         }

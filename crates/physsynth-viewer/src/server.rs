@@ -16,14 +16,61 @@
 //! paths are a plain-text 404. A panic inside a render is a 500 with a JSON body rather than a
 //! dropped connection, which is the one place this is kinder than the original.
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
 /// Request body cap (params are tiny; reject anything absurd).
 pub const MAX_BODY: usize = 1 << 20;
+
+/// How long a connection may stay silent while its request is read. A browser opens spare
+/// connections it may never use, and each held a thread for as long as the tab stayed open.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What the finished renders kept for a repeat may weigh together, in bytes of response body.
+const CACHE_BYTES: usize = 64 << 20;
+
+/// Finished renders, newest last: going back to a sound costs no second render. A render is a pure
+/// function of its request, so the kept body is the one a new render would give, byte for byte.
+#[derive(Default)]
+struct Cache {
+    kept: VecDeque<(String, Arc<Vec<u8>>)>,
+    bytes: usize,
+}
+
+impl Cache {
+    fn get(&mut self, key: &str) -> Option<Arc<Vec<u8>>> {
+        let at = self.kept.iter().position(|(k, _)| k == key)?;
+        let hit = self.kept.remove(at)?;
+        let body = hit.1.clone();
+        self.kept.push_back(hit);
+        Some(body)
+    }
+
+    fn put(&mut self, key: String, body: Arc<Vec<u8>>, limit: usize) {
+        if body.len() > limit || self.kept.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        self.bytes += body.len();
+        self.kept.push_back((key, body));
+        while self.bytes > limit {
+            let Some((_, old)) = self.kept.pop_front() else {
+                break;
+            };
+            self.bytes -= old.len();
+        }
+    }
+}
+
+static CACHE: Mutex<Cache> = Mutex::new(Cache {
+    kept: VecDeque::new(),
+    bytes: 0,
+});
 
 /// Environment variable naming a file every accepted `/simulate` body is appended to, one JSON
 /// object per line. Off unless set.
@@ -35,7 +82,7 @@ pub const MAX_BODY: usize = 1 << 20;
 pub const REQUEST_LOG_ENV: &str = "PHYSSYNTH_VIEWER_REQUEST_LOG";
 
 /// Serializes appends from the connection threads, so two bodies never interleave on one line.
-static REQUEST_LOG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static REQUEST_LOG: Mutex<()> = Mutex::new(());
 
 fn log_request(params: &Value) {
     let Some(path) = std::env::var_os(REQUEST_LOG_ENV) else {
@@ -138,11 +185,15 @@ fn send(
 
 fn send_json(stream: &TcpStream, code: u16, reason: &str, v: &Value) -> std::io::Result<()> {
     let body = serde_json::to_vec(v).expect("a Value always serializes");
+    send_json_body(stream, code, reason, &body)
+}
+
+fn send_json_body(stream: &TcpStream, code: u16, reason: &str, body: &[u8]) -> std::io::Result<()> {
     send(
         stream,
         code,
         reason,
-        &body,
+        body,
         "application/json; charset=utf-8",
         false,
     )
@@ -196,6 +247,7 @@ pub fn resolve_static(static_dir: &Path, path: &str) -> Option<PathBuf> {
 }
 
 fn handle(stream: TcpStream, cfg: &Config) -> std::io::Result<String> {
+    stream.set_read_timeout(Some(READ_TIMEOUT))?;
     let mut reader = BufReader::new(&stream);
     let Some(req) = read_head(&mut reader)? else {
         return Ok("(empty request)".into());
@@ -259,11 +311,24 @@ fn handle(stream: TcpStream, cfg: &Config) -> std::io::Result<String> {
                 return Ok(format!("{summary} 400"));
             }
             log_request(&params);
+            let key = params.to_string();
+            let kept = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key);
+            if let Some(body) = kept {
+                send_json_body(&stream, 200, "OK", &body)?;
+                return Ok(format!("{summary} 200 (kept)"));
+            }
             let t0 = std::time::Instant::now();
             let result = std::panic::catch_unwind(|| crate::simulate_to_payload(&params));
             match result {
                 Ok(payload) => {
-                    send_json(&stream, 200, "OK", &payload)?;
+                    let body =
+                        Arc::new(serde_json::to_vec(&payload).expect("a Value always serializes"));
+                    CACHE.lock().unwrap_or_else(|e| e.into_inner()).put(
+                        key,
+                        body.clone(),
+                        CACHE_BYTES,
+                    );
+                    send_json_body(&stream, 200, "OK", &body)?;
                     Ok(format!(
                         "{summary} 200 ({:.2} s)",
                         t0.elapsed().as_secs_f64()
@@ -292,5 +357,31 @@ fn handle(stream: TcpStream, cfg: &Config) -> std::io::Result<String> {
             )?;
             Ok(format!("{summary} 501"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(n: usize) -> Arc<Vec<u8>> {
+        Arc::new(vec![7; n])
+    }
+
+    #[test]
+    fn the_cache_drops_the_least_recently_used_and_stays_under_its_limit() {
+        let mut c = Cache::default();
+        c.put("a".into(), body(40), 100);
+        c.put("b".into(), body(40), 100);
+        assert!(c.get("a").is_some(), "a hit makes it the newest");
+        c.put("c".into(), body(40), 100);
+        assert!(c.get("b").is_none(), "the oldest went");
+        assert!(c.get("a").is_some() && c.get("c").is_some());
+        assert_eq!(c.bytes, 80);
+        // Neither a body over the whole limit nor a repeat of a kept key disturbs the count.
+        c.put("d".into(), body(101), 100);
+        c.put("a".into(), body(40), 100);
+        assert!(c.get("d").is_none());
+        assert_eq!((c.kept.len(), c.bytes), (2, 80));
     }
 }
