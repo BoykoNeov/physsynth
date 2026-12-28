@@ -25,6 +25,17 @@ const playAudioBtn = $("play-audio");
 const loopAudio = $("loop-audio");
 const canvasMsg = $("canvas-msg");
 
+// The drawing code works in the size each canvas has in index.html; the bitmap behind it is that
+// times the screen's pixel ratio, so a line is sharp on a high-density display.
+for (const cv of [stringCv, energyCv, partialsCv]) {
+  const ratio = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+  cv.logicalWidth = cv.width;
+  cv.logicalHeight = cv.height;
+  cv.width = Math.round(cv.width * ratio);
+  cv.height = Math.round(cv.height * ratio);
+  cv.getContext("2d").scale(cv.width / cv.logicalWidth, cv.height / cv.logicalHeight);
+}
+
 const LABELS = {
   T: "tension T", rho: "density ρ", L: "length L", N: "grid N", lambda: "Courant λ",
   kappa: "stiffness κ", theta: "θ (time-avg)", sigma: "loss σ", sigma0: "loss σ₀ (flat)",
@@ -53,6 +64,37 @@ const LABELS = {
   t60_high: "ring time, high", f_ref: "“high” means", sample_rate: "sample rate",
   thickness_mm: "thickness", custom_E_gpa: "Young's modulus E", custom_nu: "Poisson ν",
   custom_density: "density ρ", diameter_mm: "diameter",
+  tension: "tension", custom_rho: "areal density",
+  mode_number: "driven mode m", dt_below: "ΔT/T₀, stable run",
+  width_frac: "bridge width", depth: "bridge depth", thread_position: "thread position",
+  room_size: "room size", air_h: "air grid h", air_cfl: "air Courant", wall_zeta: "wall impedance ζ",
+  mic_position: "mic position", slice_position: "slice position", plate_N: "plate grid N",
+  gamma: "blowing pressure γ", f_reed: "reed frequency", q_reed: "reed Q",
+  bow_position: "bow position", v_bow: "bow speed", force: "bow force",
+  sharpness: "friction sharpness",
+};
+
+// The same controls in a player's words, for the Play view. A name missing here keeps its LABELS
+// one; the technical name is the row's tooltip either way.
+const PLAY_LABELS = {
+  f0: "Pitch", inharmonicity: "Inharmonicity", t60_low: "Ring time", t60_high: "Ring time, highs",
+  T: "String tension", rho: "Weight (density)", L: "Length", kappa: "Stiffness",
+  sigma: "Damping", sigma0: "Damping", sigma1: "Damping, highs",
+  pluck_position: "Pluck position", pickup_position: "Pickup position",
+  audio_duration: "Sound length", amplitude: "Pluck strength", EA: "String stretch (EA)",
+  diameter_mm: "String diameter", thickness_mm: "Thickness", w_over_e: "Strike strength",
+  radius: "Drum radius", Lx: "Width", Ly: "Height",
+  pluck_x: "Strike, left–right", pluck_y: "Strike, up–down", pluck_width: "Strike width",
+  pickup_x: "Pickup, left–right", pickup_y: "Pickup, up–down",
+  waist: "Waist", asym: "Upper / lower bout",
+  mass: "Mallet weight", stiffness: "Felt hardness", alpha: "Felt curve",
+  strike_velocity: "Strike speed", hysteresis: "Felt loss",
+  K: "Bridge coupling", detune: "Detune", bridge_stiffness: "Bridge stiffness",
+  sigma_body: "Body damping", sigma_plate: "Plate damping", distance: "Listening distance",
+  clearance: "Fret clearance", rail_frac: "Fretboard length", rail_stiffness: "Fret hardness",
+  bell_ratio_exp: "Bell size", gamma: "Blowing pressure", f_reed: "Reed frequency",
+  q_reed: "Reed resonance", wall_zeta: "Wall hardness", mic_position: "Mic position",
+  sharpness: "Rosin (friction sharpness)", tension: "Head tension",
 };
 
 // Per-model slider re-ranging (min/max/step/fixed/val) applied on model switch. The backend mirrors
@@ -97,6 +139,7 @@ const MODEL_RANGES = {
          // default run at 22.05 kHz, not at 44.1. _default puts it back off this page.
          sample_rate: { val: 22050 } },
   membrane: { N: { max: 100, val: 80 }, lambda: { max: 0.7, val: 0.6 },
+              T: { unit: "N/m" }, rho: { unit: "kg/m²" },
               audio_duration: { max: 2, val: 1.5 } },
   // Mallet → drum (model #7): the membrane heatmap path, but the head starts at REST and a lumped
   // mass strikes it. N is capped at 80 (each step also runs a contact root-find) and defaults to
@@ -105,6 +148,7 @@ const MODEL_RANGES = {
   // the core's canonical rig, where the strike is well-resolved (~48 steps/contact) and the
   // "inefficient point-mass exciter" story reads cleanly: restitution ≈ 1, the head keeps ~0.05 %.
   mallet: { N: { max: 80, val: 60 }, lambda: { max: 0.7, val: 0.5 }, sigma: { val: 0 },
+            T: { unit: "N/m" }, rho: { unit: "kg/m²" },
             audio_duration: { max: 2, val: 1 },
             mass: { val: 0.02 }, stiffness: { val: 50000 }, alpha: { val: 2.3 },
             strike_velocity: { val: 3.0 }, hysteresis: { val: 0 } },
@@ -433,13 +477,14 @@ const MODEL_RANGES = {
               plate_N: { min: 8, max: 16, step: 1, fixed: 0, val: 16 },
               // The gong's musical page sets the shared pitch to 100 Hz, the bore re-ranges it to
               // its tube's 0.1–2 m; index.html's home.
-              f0: { min: 27.5, max: 1000, step: 0.1, fixed: 1, val: 110 },
+              f0: { min: 27.5, max: 1000, step: 0.01, fixed: 2, val: 110 },
               // The coupled pages re-range the ring time to the solver's 0.05 s floor; index.html's home.
               t60_low: { min: 0.1, max: 20, step: 0.1, fixed: 1, val: 3 },
               // The bow's musical page sets the shared sample rate to 22.05 kHz; the home is 44.1.
               sample_rate: { val: 44100 },
               kappa: { min: 0, max: 8, step: 0.05, fixed: 2, val: 1.0 },
-              rho: { min: 0.001, max: 0.02, step: 0.0005, fixed: 4, val: 0.005, unit: "kg/m²" },
+              // A string's density is per length; the sheets (membrane, plate) name theirs per area.
+              rho: { min: 0.001, max: 0.02, step: 0.0005, fixed: 4, val: 0.005, unit: "kg/m" },
               amplitude: { min: 0.001, max: 0.06, step: 0.001, fixed: 3, val: 0.001 },
               EA: { min: 0, val: 100 },
               sigma0: { min: 0, max: 20, step: 0.1, val: 1.0 },
@@ -660,6 +705,11 @@ function musicalOn(m) {
   return false;
 }
 
+// The tension string's parametric regime takes no musical controls (its losses are zero).
+function lossesRefused() {
+  return modelSel.value === "tension" && domainSel.value === "parametric";
+}
+
 function populateControls(model) {
   const opts = CONTROL_OPTS[model];
   if (!opts || !controlsSel) return;
@@ -678,6 +728,8 @@ const sliders = {};      // param -> <input>
 const updaters = {};     // param -> fn() that refreshes its value label
 const fixedOf = {};      // param -> decimal places for the value label (re-rangeable)
 const scaleOf = {};      // param -> multiplier applied in gatherParams (E in GPa, e in mm)
+const homeOf = {};       // param -> its index.html spec, what a slider returns to off a page that re-ranged it
+const defaultOf = {};    // param -> the value this page opened with (double-click a name to go back)
 const unitOf = {};       // param -> value-label unit suffix (re-rangeable: ρ is areal vs volumetric)
 let payload = null;
 let dims = 1;            // 1 = string polyline, 2 = membrane heatmap, 3 = a 3-D room SLICE SET
@@ -739,22 +791,93 @@ function buildSliders() {
     fixedOf[d.param] = d.fixed !== undefined ? +d.fixed : guessFixed(+d.step);
     scaleOf[d.param] = d.scale !== undefined ? +d.scale : 1;
     unitOf[d.param] = d.unit || "";
+    homeOf[d.param] = { min: +d.min, max: +d.max, step: +d.step, val: +d.val,
+                        fixed: fixedOf[d.param], unit: unitOf[d.param] };
+    defaultOf[d.param] = +d.val;
+    const label = LABELS[d.param] || d.param;
     el.innerHTML =
-      `<div class="row"><span class="name">${LABELS[d.param] || d.param}</span>` +
-      `<span class="value" id="v-${d.param}"></span></div>` +
+      `<div class="row"><label class="name" for="s-${d.param}">${label}</label>` +
+      `<button type="button" class="value" id="v-${d.param}" title="Click to type a value"></button></div>` +
       `<input type="range" id="s-${d.param}" min="${d.min}" max="${d.max}" ` +
       `step="${d.step}" value="${d.val}">`;
     const input = el.querySelector("input");
     const valEl = el.querySelector(".value");
     const update = () => {
       const u = unitOf[d.param] ? " " + unitOf[d.param] : "";
-      valEl.textContent = (+input.value).toFixed(fixedOf[d.param]) + u;
+      const note = d.param === "f0" ? ` · ${noteName(+input.value)}` : "";
+      valEl.textContent = (+input.value).toFixed(fixedOf[d.param]) + u + note;
+      input.setAttribute("aria-valuetext", valEl.textContent);
     };
+    valEl.addEventListener("click", () => editValue(d.param, valEl));
+    el.querySelector(".name").addEventListener("dblclick", () => {
+      setSlider(d.param, defaultOf[d.param]);
+      onControlChange(d.param);
+    });
     input.addEventListener("input", () => { update(); onControlChange(d.param); });
     update();
     sliders[d.param] = input;
     updaters[d.param] = update;
   });
+}
+
+// ── pitch names ─────────────────────────────────────────────────────────────────────────────
+const NOTE_NAMES = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
+
+function midiOf(hz) { return 69 + 12 * Math.log2(hz / 440); }
+function hzOf(midi) { return 440 * Math.pow(2, (midi - 69) / 12); }
+
+// "A2", or "A2 +14¢" when the pitch is not on the equal-tempered note (A4 = 440 Hz).
+function noteName(hz) {
+  if (!(hz > 0)) return "—";
+  const m = Math.round(midiOf(hz));
+  const cents = Math.round(100 * (midiOf(hz) - m));
+  const name = NOTE_NAMES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
+  return cents === 0 ? name : `${name} ${cents > 0 ? "+" : "−"}${Math.abs(cents)}¢`;
+}
+
+// "a2", "C#3", "Bb1" -> Hz; null when it is not a note name.
+function parseNote(text) {
+  const m = /^([a-g])([#♯b♭]?)(-?\d)$/i.exec(text.trim());
+  if (!m) return null;
+  const base = { c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 }[m[1].toLowerCase()];
+  const acc = m[2] === "" ? 0 : (m[2] === "#" || m[2] === "♯") ? 1 : -1;
+  return hzOf(12 * (+m[3] + 1) + base + acc);
+}
+
+// Type a slider's value: a number in the slider's own unit, or a note name for the pitch. Anything
+// else, or Escape, leaves the slider alone; a number outside the range goes to the nearer end.
+function editValue(name, valEl) {
+  const row = valEl.parentElement;
+  if (row.querySelector("input")) return;
+  const box = document.createElement("input");
+  box.type = "text";
+  box.className = "value-edit";
+  box.value = String(+sliders[name].value);
+  box.setAttribute("aria-label", `${LABELS[name] || name}: type a value`);
+  valEl.hidden = true;
+  row.appendChild(box);
+  box.focus();
+  box.select();
+  let open = true;
+  const close = (keep) => {
+    if (!open) return;                     // removing the box blurs it, which would come back here
+    open = false;
+    const text = box.value.replace(",", ".");
+    const hz = name === "f0" ? parseNote(text) : null;
+    const v = hz !== null ? hz : parseFloat(text);
+    box.remove();
+    valEl.hidden = false;
+    if (keep && Number.isFinite(v) && v !== +sliders[name].value) {
+      setSlider(name, v);
+      onControlChange(name);
+    }
+  };
+  box.addEventListener("keydown", (ev) => {
+    ev.stopPropagation();
+    if (ev.key === "Enter") close(true);
+    else if (ev.key === "Escape") close(false);
+  });
+  box.addEventListener("blur", () => close(true));
 }
 
 function param(name) { return sliders[name] ? +sliders[name].value : undefined; }
@@ -862,6 +985,9 @@ function updateVisibility() {
   $("coupled-detune-field").hidden = !(coupledMusical && m === "sympathetic"
                                        && domainSel.value !== "normal");
   $("coupled-sweep-field").hidden = !(coupledMusical && m === "radbody");
+  // The parametric regime is lossless, so the musical set (ring times) is refused there and the
+  // choice is not offered; gatherParams sends the physics it runs on.
+  $("controls-field").hidden = !CONTROL_OPTS[m] || lossesRefused();
 }
 
 // Re-range sliders to the current model's caps/defaults (see MODEL_RANGES). Merges _default with the
@@ -902,10 +1028,20 @@ function mergeSpecs(...layers) {
   return out;
 }
 
+// A slider the page being LEFT had re-ranged goes home to its index.html spec first. _default was
+// meant to do that by listing every such parameter, and did not list them all: 32 leaked, among
+// them the grid (a drum's N = 80 stayed on for the ideal string, whose own default is 128) and the
+// strike point. Deriving the list from what was actually applied leaves nothing to forget. A
+// slider no page re-ranged still keeps the user's value across a switch, as before.
+let rerangedBefore = [];
+
 function applyModelRanges() {
   const regimeKey = domainSel ? modelSel.value + ":" + domainSel.value : "";
-  const spec = mergeSpecs(MODEL_RANGES._default, MODEL_RANGES[modelSel.value],
-                          MODEL_RANGES[regimeKey]);
+  const home = {};
+  for (const k of rerangedBefore) home[k] = homeOf[k];
+  const own = mergeSpecs(MODEL_RANGES[modelSel.value], MODEL_RANGES[regimeKey]);
+  const spec = mergeSpecs(home, MODEL_RANGES._default, own);
+  rerangedBefore = Object.keys(own).filter((k) => homeOf[k]);
   for (const pkey in spec) {
     const inp = sliders[pkey];
     if (!inp) continue;
@@ -920,6 +1056,10 @@ function applyModelRanges() {
     if (+inp.value > hi) inp.value = String(hi);
     if (+inp.value < lo) inp.value = String(lo);
     if (updaters[pkey]) updaters[pkey]();
+  }
+  for (const k in sliders) {
+    const val = spec[k] && spec[k].val !== undefined ? spec[k].val : homeOf[k].val;
+    defaultOf[k] = Math.min(+sliders[k].max, Math.max(+sliders[k].min, val));
   }
 }
 
@@ -1595,30 +1735,13 @@ function updateLambdaHint() {
   }
 }
 
-function onControlChange(name) {
-  if (name === "lambda" || name === "mu" || name === "fs") updateLambdaHint();
-  if (name === "amplitude" || name === "EA" || name === "T" || name === "L" || name === "f0") updateLambdaHint();
-  if (name === "sigma0" || name === "sigma1") updateLambdaHint();
-  if (name === "bow_position" || name === "v_bow") updateLambdaHint();
-  if (name === "lam_long" || name === "N" || name === "rho") updateLambdaHint();
-  if (name === "tongue_position" || name === "dt_over_t0") updateLambdaHint();
-  if (name === "kappa") updateLambdaHint();   // the phantom hint's microscope + cost estimate
-  if (name === "K" || name === "detune" || name === "sigma_body") updateLambdaHint();  // symp hint
-  // The fret's two geometry controls MUST be here: the hint they drive is an out-of-reach warning,
-  // and clearance and rail_frac are the only two params that can trigger it. Without them the hint
-  // went stale at the last amplitude/sigma0 change — it read "swing/clearance ≈ 2.50, the string
-  // reaches the rail" while the rail had been dragged out of reach, i.e. the one warning meant to
-  // fire BEFORE a ~10 s render is paid for was confidently saying the opposite.
-  if (name === "clearance" || name === "rail_frac") updateLambdaHint();
-  // The guitar's centre-line warning is a BEFORE-the-render warning, so it tracks the strike slider
-  // (the fret precedent one line up) — and the waist, which is the other half of what it describes.
-  if (name === "pluck_x" || name === "waist" || name === "asym") updateGuitarHint();
-  // The body's live guard-ceiling warning: the exact stability guard trips at a low K on this rig,
-  // so the near-21.5k hint must track the bridge_stiffness slider (the fret/jawari precedent — the
-  // one warning that must fire BEFORE a render is paid for, or an over-stiff K just errors out).
-  if (name === "bridge_stiffness") updateLambdaHint();
-  // The room pages' fs follows air_h (and the drum's λ its radius); the reed's limit, f_reed.
-  if (name === "air_h" || name === "radius" || name === "f_reed") updateLambdaHint();
+// Every hint tracks every control. This was a list of the parameters each hint reads, and the list
+// was how a hint went stale: the fret's out-of-reach warning said the opposite of the truth until
+// its two sliders were added, and a pluck, a strike or a mallet slider was still missing. The hints
+// only read sliders and write text, so refreshing all of them costs nothing.
+function onControlChange() {
+  updateLambdaHint();
+  updateGuitarHint();
   scheduleAuto();
 }
 
@@ -1640,7 +1763,7 @@ if (domainSel) domainSel.addEventListener("change", () => {
 });
 // The control set and the plate's and the drum's selects re-gate the panel and re-render.
 for (const sel of [controlsSel, $("plate-material"), $("plate-set-by"), $("plate-grain"),
-                   $("drum-head"), $("drum-set-by"), $("string-material"),
+                   $("drum-head"), $("drum-set-by"), $("drumroom-walls"), $("string-material"),
                    $("coupled-ring"), $("coupled-split"), $("coupled-detune"), $("coupled-sweep")]) {
   if (sel) sel.addEventListener("change", () => {
     updateVisibility();
@@ -1663,7 +1786,8 @@ function scheduleAuto() {
 // ── networking ──────────────────────────────────────────────────────────────────────────────
 function gatherParams() {
   const p = { model: modelSel.value };
-  if (domainSel) p.domain = domainSel.value;
+  // Empty for a model without the select, which otherwise still holds the last model's regime.
+  p.domain = DOMAIN_MODELS.includes(modelSel.value) ? domainSel.value : "";
   // The room's secondary select IS its wall termination, and the backend's key is `walls` — sent
   // explicitly rather than having the backend sniff `domain`, which carries a stale value from
   // whichever model was selected last.
@@ -1689,7 +1813,7 @@ function gatherParams() {
   // The bow's and the tension string's control set, and the tension string's material.
   if ((modelSel.value === "bow" || modelSel.value === "tension" || modelSel.value === "stiff"
        || ONE_RING_MODELS.includes(modelSel.value)) && controlsSel) {
-    p.controls = controlsSel.value;
+    p.controls = lossesRefused() ? "physical" : controlsSel.value;
     if (modelSel.value === "tension") p.string_material = $("string-material").value;
   }
   // The strings on a bridge: the control set and the four musical options (plan §17).
@@ -1721,16 +1845,35 @@ function setStatus(text, cls) {
 // and goes when it ends, with the sliders as they are THEN — so only the newest is sent.
 let rendering = false;
 let renderPending = false;
+let busyTimer = null;
+let renderedParams = null;    // what the sound on the page was asked for
 
-// What a coupled page's tuning costs, timed at the default N = 100 (plan §17; the plate page's, read
-// off its modes, at its default 16 x 16 plate, plan §18), for the wait notice.
+// A busy status with the seconds counted on it: a render takes from a blink to half a minute, and
+// a line that never moves reads as a hang.
+function startBusy(text) {
+  const t0 = performance.now();
+  setStatus(text, "busy");
+  document.body.classList.add("busy");
+  clearInterval(busyTimer);
+  busyTimer = setInterval(() => {
+    setStatus(`${text} ${Math.round((performance.now() - t0) / 1000)} s`, "busy");
+  }, 1000);
+}
+
+function stopBusy() {
+  clearInterval(busyTimer);
+  document.body.classList.remove("busy");
+}
+
+// What a coupled page's tuning costs, timed at the default N = 100 on four cores (the search uses
+// every core it finds), for the wait notice.
 function tuningNotice() {
   const ring = $("coupled-ring").checked;
   const two = modelSel.value === "sympathetic";
   const plate = modelSel.value === "platebody";
   const est = ring
-    ? (two ? "about 2 minutes" : plate ? "5–35 s" : "20–30 s")
-    : (two ? "about 15 s" : "a few seconds");
+    ? (two ? "about half a minute" : plate ? "5–30 s" : "a few seconds")
+    : (two ? "about 15 s" : "a second or two");
   return `tuning… solving the tension through the bridge${ring ? " and the string's loss" : ""} `
     + `(${est} at N = 100)`;
 }
@@ -1743,20 +1886,23 @@ async function render() {
   }
   rendering = true;
   const m = modelSel.value;
-  setStatus(COUPLED_MODELS.includes(m) && musicalOn(m) ? tuningNotice() : "computing…", "busy");
+  startBusy(COUPLED_MODELS.includes(m) && musicalOn(m) ? tuningNotice() : "computing…");
   renderBtn.disabled = true;
+  const asked = gatherParams();
   try {
     const resp = await fetch("/simulate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(gatherParams()),
+      body: JSON.stringify(asked),
     });
     const data = await resp.json();
+    stopBusy();
     if (data.error) {
       setStatus("error: " + data.error.message, "error");
       showOverlay("⚠ " + data.error.message);
       return;
     }
+    renderedParams = asked;
     applyPayload(data);
     const scheme = data.lam_long !== undefined ? `λ_long ${data.lam_long}`
       : data.lambda !== undefined ? `λ ${data.lambda}`
@@ -1769,7 +1915,9 @@ async function render() {
       `ok — fs_sim ${fmt(data.fs_sim)} Hz · ${scheme} · ` +
       `${data.frames.n_frames} frames · ${tail}`, "");
   } catch (err) {
+    stopBusy();
     setStatus("network error: " + err, "error");
+    showOverlay("⚠ The simulator did not answer. Is it still running?");
   } finally {
     renderBtn.disabled = false;
     rendering = false;
@@ -2139,6 +2287,7 @@ function applyPayload(data) {
   }
   audioSamples = data.audio ? b64ToFloat32(data.audio.b64) : null;
   audioFs = data.audio ? data.audio.fs : 48000;
+  stopAudio();                           // the old sound does not play on over the new picture
   audioBuf = null;                       // rebuilt lazily on first Play
   updateAudioTransport(data);
   currentFrame = 0; animStart = 0;
@@ -2149,6 +2298,7 @@ function applyPayload(data) {
   drawDiagnostics();
   drawHorizon();
   updateGuitarHint();
+  document.dispatchEvent(new CustomEvent("scene", { detail: data }));
 }
 
 // A model with no audio gets no player, and the note says WHY rather than leaving a dead button.
@@ -2348,7 +2498,7 @@ function drawHorizonOnFreqAxis(g, fx, fmax, x0, xRight, top, bottom) {
 // ── string animation ────────────────────────────────────────────────────────────────────────
 function drawString(idx) {
   const g = stringCv.getContext("2d");
-  const W = stringCv.width, H = stringCv.height, midY = H / 2, margin = 22;
+  const W = stringCv.logicalWidth, H = stringCv.logicalHeight, midY = H / 2, margin = 22;
   g.clearRect(0, 0, W, H);
   g.strokeStyle = "#2a3340"; g.lineWidth = 1;
   g.beginPath(); g.moveTo(0, midY); g.lineTo(W, midY); g.stroke();
@@ -2392,7 +2542,7 @@ function drawString(idx) {
 // batch's two spectra, one level over.
 function drawJawariViz(idx) {
   const g = stringCv.getContext("2d");
-  const W = stringCv.width, H = stringCv.height;
+  const W = stringCv.logicalWidth, H = stringCv.logicalHeight;
   g.clearRect(0, 0, W, H);
   const fullW = Math.round(W * 0.58);
   drawJawariPane(g, idx, 0, 0, fullW, H, false);
@@ -2503,7 +2653,7 @@ function drawJawariPane(g, idx, x0, y0, w, h, zoom) {
 // pane is just "watch the thread grab the string".
 function drawJuariViz(idx) {
   const g = stringCv.getContext("2d");
-  const W = stringCv.width, H = stringCv.height, margin = 26;
+  const W = stringCv.logicalWidth, H = stringCv.logicalHeight, margin = 26;
   g.clearRect(0, 0, W, H);
   const xs = (payload && payload.grid && payload.grid.x) || [];
   if (!frames || nFrames === 0 || !xs.length) return;
@@ -2572,7 +2722,7 @@ function drawJuariViz(idx) {
 // reed's amplitude ratios, not a fact about contact.
 function drawFretViz(idx) {
   const g = stringCv.getContext("2d");
-  const W = stringCv.width, H = stringCv.height;
+  const W = stringCv.logicalWidth, H = stringCv.logicalHeight;
   g.clearRect(0, 0, W, H);
   const animW = Math.round(W * 0.42);
   drawFretString(g, idx, 0, 0, animW, H);
@@ -2832,7 +2982,7 @@ function wrapText(g, text, x, y, w, lh) {
 // clearer than parameterizing drawString with five flags.
 function drawBore(idx) {
   const g = stringCv.getContext("2d");
-  const W = stringCv.width, H = stringCv.height;
+  const W = stringCv.logicalWidth, H = stringCv.logicalHeight;
   // The reed rides its tube HIGHER and slimmer than the bare bore, to clear the reed pane
   // along the bottom. Without this the pane and its label land on top of the lower tube wall.
   const midY = isReed ? H * 0.40 : H / 2;
@@ -3093,7 +3243,7 @@ function tick(ts) {
 // EQUAL axes. Right: u(x), w(x), v(x) down the string.
 function drawGeometric(idx) {
   const g = stringCv.getContext("2d");
-  const W = stringCv.width, H = stringCv.height;
+  const W = stringCv.logicalWidth, H = stringCv.logicalHeight;
   g.clearRect(0, 0, W, H);
   const orbW = Math.min(H, Math.round(W * 0.42));
   drawOrbit(g, idx, 0, 0, orbW, H);
@@ -3175,7 +3325,7 @@ function drawFields(g, idx, x0, y0, w, h) {
 // transfer, string A rings down as string B rings up.
 function drawSympatheticViz(idx) {
   const g = stringCv.getContext("2d");
-  const W = stringCv.width, H = stringCv.height;
+  const W = stringCv.logicalWidth, H = stringCv.logicalHeight;
   g.clearRect(0, 0, W, H);
   if (!frames || nFrames === 0) return;
   drawFields(g, idx, 0, 0, W, H);
@@ -3211,7 +3361,7 @@ function sliceNorm(v) {
 
 function drawSlices(idx) {
   const g = stringCv.getContext("2d");
-  const W = stringCv.width, H = stringCv.height;
+  const W = stringCv.logicalWidth, H = stringCv.logicalHeight;
   g.clearRect(0, 0, W, H);
   if (!frames || nFrames === 0 || !sliceCvs) return;
   const meta = (payload && payload.meta) || {};
@@ -3297,7 +3447,7 @@ function drawSlices(idx) {
 // plate window outlasts the room window, so the last slice frame holds while the plate keeps moving.
 function drawVKRoomField(idx) {
   const g = stringCv.getContext("2d");
-  const W = stringCv.width, H = stringCv.height;
+  const W = stringCv.logicalWidth, H = stringCv.logicalHeight;
   g.clearRect(0, 0, W, H);
   if (!frames || nFrames === 0 || !heatCv) return;
 
@@ -3381,7 +3531,7 @@ function drawVKRoomField(idx) {
 
 function drawHeatmap(idx) {
   const g = stringCv.getContext("2d");
-  const W = stringCv.width, H = stringCv.height;
+  const W = stringCv.logicalWidth, H = stringCv.logicalHeight;
   g.clearRect(0, 0, W, H);
   if (!frames || nFrames === 0 || !heatCv) return;
 
@@ -3442,7 +3592,7 @@ function drawHeatmap(idx) {
 // path (a plate is a plate); the string strip is its own 1D buffer at the same frame count.
 function drawPlateBody(idx) {
   const g = stringCv.getContext("2d");
-  const W = stringCv.width, H = stringCv.height;
+  const W = stringCv.logicalWidth, H = stringCv.logicalHeight;
   g.clearRect(0, 0, W, H);
   if (!frames || nFrames === 0 || !heatCv) return;
   const stripH = Math.round(H * 0.24);         // the string strip along the top
@@ -3505,7 +3655,7 @@ function drawPlateBody(idx) {
 // Dispatched before both, like the von Kármán convergence override.
 function drawBalance() {
   const g = energyCv.getContext("2d");
-  const W = energyCv.width, H = energyCv.height, pad = 24;
+  const W = energyCv.logicalWidth, H = energyCv.logicalHeight, pad = 24;
   const e = payload.energy, b = e.balance;
   const t = e.time;
   const num = (a) => a.map((x) => (x == null ? 0 : x));
@@ -3599,7 +3749,7 @@ function drawBalance() {
 
 function drawEnergy() {
   const g = energyCv.getContext("2d");
-  const W = energyCv.width, H = energyCv.height, pad = 24;
+  const W = energyCv.logicalWidth, H = energyCv.logicalHeight, pad = 24;
   g.clearRect(0, 0, W, H);
   if (!payload) return;
   const e = payload.energy;
@@ -3760,7 +3910,7 @@ function drawEnergy() {
 //     ~17x at any rig probed); the multiplier is not, and the panel is built to say exactly that.
 function drawVKRoomClaim() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 44, padB = 30, top = 18, padR = 12;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 44, padB = 30, top = 18, padR = 12;
   g.clearRect(0, 0, W, H);
   const c = payload.meta && payload.meta.claim;
   if (!c || !c.sigma_resolved || !c.sigma_resolved.length) return;
@@ -3828,7 +3978,7 @@ function drawVKRoomClaim() {
 // the ring times ride the readout, because "too little decay" is an answer too, not a gap.
 function drawDrumRoomAir() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 40, padB = 30, top = 16, padR = 10;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 40, padB = 30, top = 16, padR = 10;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const air = payload.meta && payload.meta.air;
@@ -3883,7 +4033,7 @@ function drawDrumRoomAir() {
 
 function drawAirBoxArrival() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 34, padB = 26, top = 16;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 34, padB = 26, top = 16;
   g.clearRect(0, 0, W, H);
   const a = payload.meta && payload.meta.arrival;
   if (!a) return;
@@ -3958,7 +4108,7 @@ function drawAirBoxArrival() {
 // blind spot: it compares what the body says it handed over against what the room says it got.
 function drawAirBoxEnergy() {
   const g = energyCv.getContext("2d");
-  const W = energyCv.width, H = energyCv.height, padL = 30, padB = 16, top = 14;
+  const W = energyCv.logicalWidth, H = energyCv.logicalHeight, padL = 30, padB = 16, top = 14;
   g.clearRect(0, 0, W, H);
   const gd = payload.meta && payload.meta.ledger;
   const badge = $("energy-verdict"), out = $("energy-readout");
@@ -4040,7 +4190,7 @@ function drawAirBoxEnergy() {
 // absolute total decays while this reference line stays pinned at 1).
 function drawBodyEnergy(e) {
   const g = energyCv.getContext("2d");
-  const W = energyCv.width, H = energyCv.height, padL = 26, padB = 18, top = 18;
+  const W = energyCv.logicalWidth, H = energyCv.logicalHeight, padL = 26, padB = 18, top = 18;
   g.clearRect(0, 0, W, H);
   const ex = payload.meta && payload.meta.exchange;
   const badge = $("energy-verdict"), out = $("energy-readout");
@@ -4233,7 +4383,7 @@ function drawBodyEnergy(e) {
 // bracket becomes invisible.
 function drawReedSignature() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, pad = 34;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, pad = 34;
   g.clearRect(0, 0, W, H);
   const sw = payload.meta.sweep, sp = payload.meta.spectrum;
   if (!sw || !sw.level.length) return;
@@ -4555,7 +4705,7 @@ function drawDiagnostics() {
 // the continuum oracle (the O(h) staircase offset; shown, NOT scored). Cf. advisor review 3.
 function drawSpectrum() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 26, padB = 16, top = 8;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 26, padB = 16, top = 8;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const sp = payload && payload.meta && payload.meta.spectrum;
@@ -4633,7 +4783,7 @@ function drawSpectrum() {
 //     swapped — the overlap track along the bottom is what stops that being invisible.
 function drawWaistCrossing() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 36, padB = 17, top = 10;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 36, padB = 17, top = 10;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const c = payload && payload.meta && payload.meta.claim;
@@ -4778,7 +4928,7 @@ function drawWaistCrossing() {
 
 function drawRadBodySweep() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 34, padB = 17, top = 10;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 34, padB = 17, top = 10;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const sp = payload && payload.meta && payload.meta.spectrum;
@@ -4900,7 +5050,7 @@ function drawRadBodySweep() {
 // card would separate the two things a constant R fails at.
 function drawAirLoadSweep() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 34, padR = 30, padB = 17, top = 12;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 34, padR = 30, padB = 17, top = 12;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const sp = payload && payload.meta && payload.meta.spectrum;
@@ -5068,7 +5218,7 @@ function drawAirLoadSweep() {
 // off-grid lesson). ω² consistency is a near-tautology sanity number, NOT a radiation oracle.
 function drawBodySpectrum(sp) {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 30, padB = 16, top = 8;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 30, padB = 16, top = 8;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   if (!sp || !sp.f || !sp.f.length) { out.textContent = "no radiated spectrum"; return; }
@@ -5147,7 +5297,7 @@ function drawBodySpectrum(sp) {
 // free cymbal the fundamental is a mode wash (no clean f0) — report the cascade, not a percentage.
 function drawVkSpectrum() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 26, padB = 16, top = 8;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 26, padB = 16, top = 8;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const sp = payload && payload.meta && payload.meta.spectrum;
@@ -5209,7 +5359,7 @@ function drawVkSpectrum() {
 // pair of runs, never from the (deliberately lossy, deliberately gliding) audio pickup.
 function drawTensionSpectrum() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 26, padB = 16, top = 8;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 26, padB = 16, top = 8;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const sp = payload && payload.meta && payload.meta.spectrum;
@@ -5272,7 +5422,7 @@ function drawTensionSpectrum() {
 // the panel labels it and scores nothing rather than painting a red FAIL on a correct run.
 function drawStickSlip() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 26, padB = 16, top = 8;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 26, padB = 16, top = 8;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const sp = payload && payload.meta && payload.meta.spectrum;
@@ -5329,7 +5479,7 @@ function drawStickSlip() {
 // membrane exciter (the local reactive dimple returns almost all the energy to the mallet).
 function drawMallet(sp) {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 26, padB = 16, top = 8;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 26, padB = 16, top = 8;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   if (!sp || !sp.vel) { out.textContent = "no contact trace"; return; }
@@ -5459,7 +5609,7 @@ function phantomStrip(g, sp, x0, y0, w, h, fLo, fHi, freq, mag, opts) {
 // lines are plainly separate.
 function drawPhantom() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 6, gap = 8;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 6, gap = 8;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const sp = payload && payload.meta && payload.meta.spectrum;
@@ -5542,7 +5692,7 @@ function drawPhantom() {
 // silently delete the result.
 function drawJawari() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 34, padB = 16, top = 10;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 34, padB = 16, top = 10;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const sp = payload && payload.meta && payload.meta.spectrum;
@@ -5617,7 +5767,7 @@ function drawJawari() {
     + geometry
     + `\nwrap edge sweeps nodes ${wrap.min_node}–${wrap.max_node} of ${wrap.support}, std `
     + `${wrap.std}, in contact ${(wrap.duty * 100).toFixed(0)} % of the run — the suite's flat rail `
-    + `at matched clearance pins at std ${wrap.flat_rail_std} (tests/test_jawari.py)`;
+    + `at matched clearance pins at std ${wrap.flat_rail_std} (tests/collision_jawari.rs)`;
 }
 
 // ---- juari: the TUNING CURVE (the map) + the band spectrum (the mechanism) -------------------
@@ -5629,7 +5779,7 @@ function drawJawari() {
 // what a point contact does that the jawari cannot, select WHICH partials buzz by position.
 function drawJuari() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const sp = payload && payload.meta && payload.meta.spectrum;
@@ -5788,7 +5938,7 @@ function drawJuariSpectrum(g, sp, x0, y0, w, h) {
 // disproved by this model's own star slider, which samples the range that two-point test never did.
 function drawFretSignature() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, top = 22, padB = 20;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, top = 22, padB = 20;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const sp = payload && payload.meta && payload.meta.spectrum;
@@ -5869,7 +6019,7 @@ function drawFretSignature() {
 // apart; on a linear axis every real bell would pile onto the left edge.
 function drawBoreOracle() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 38, padB = 18, top = 12;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 38, padB = 18, top = 12;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const m = payload && payload.meta;
@@ -5958,7 +6108,7 @@ function drawBoreOracle() {
 // exactly what the purity panel plots. RIGHT: the tongue, where the threshold's SHARPNESS lives.
 function drawParametricViz(idx) {
   const g = stringCv.getContext("2d");
-  const W = stringCv.width, H = stringCv.height;
+  const W = stringCv.logicalWidth, H = stringCv.logicalHeight;
   g.clearRect(0, 0, W, H);
   const animW = Math.round(W * 0.46);
   drawParamString(g, idx, 0, 0, animW, H);
@@ -6108,7 +6258,7 @@ function fmtExp(v) {
 // redistributes it, and putting both on one pair of axes is the whole argument.
 function drawParametric() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 34, padB = 16, top = 10;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 34, padB = 16, top = 10;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const sp = payload && payload.meta && payload.meta.spectrum;
@@ -6198,7 +6348,7 @@ function drawParametric() {
 
 function drawWhirl() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, padL = 34, padB = 16, top = 10;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 34, padB = 16, top = 10;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const sp = payload && payload.meta && payload.meta.spectrum;
@@ -6283,7 +6433,7 @@ function drawWhirl() {
 // the scheme, so its own roundness is the oracle, and the longitudinal field holds still.
 function drawGeomVerdict(sp) {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const rows = sp.kind === "planar"
@@ -6317,7 +6467,7 @@ function drawGeomVerdict(sp) {
 // Transfer: the per-string energy fractions — string A (plucked) drains into a tuned neighbour B.
 function drawSympathetic(sp) {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, pad = 26;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, pad = 26;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const t = sp.time, tmax = t[t.length - 1] || 1;
@@ -6437,7 +6587,7 @@ function drawSympathetic(sp) {
 // ── partials diagnostic ─────────────────────────────────────────────────────────────────────
 function drawPartials() {
   const g = partialsCv.getContext("2d");
-  const W = partialsCv.width, H = partialsCv.height, pad = 24, mid = H / 2;
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, pad = 24, mid = H / 2;
   g.clearRect(0, 0, W, H);
   const out = $("partials-readout");
   const pa = payload && payload.meta.partials;
@@ -6501,20 +6651,64 @@ function drawPartials() {
 }
 
 // ── audio ───────────────────────────────────────────────────────────────────────────────────
-function playAudio() {
-  if (!audioSamples) return;
-  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+// One output for everything the page sounds: the volume, then a limiter, because several keys of
+// a sound already normalized to full scale add up past it.
+let masterGain = null;
+
+function audioOut() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = +$("volume").value;
+    const limiter = audioCtx.createDynamicsCompressor();
+    limiter.threshold.value = -3; limiter.knee.value = 0; limiter.ratio.value = 20;
+    limiter.attack.value = 0.002; limiter.release.value = 0.1;
+    masterGain.connect(limiter);
+    limiter.connect(audioCtx.destination);
+  }
   if (audioCtx.state === "suspended") audioCtx.resume();
-  if (!audioBuf) {
+  return masterGain;
+}
+
+function audioBuffer() {
+  if (!audioBuf && audioSamples) {
     audioBuf = audioCtx.createBuffer(1, audioSamples.length, audioFs);
     audioBuf.copyToChannel(audioSamples, 0);
   }
-  if (audioSrc) { try { audioSrc.stop(); } catch (e) { /* already stopped */ } }
+  return audioBuf;
+}
+
+let audioStarted = 0, audioOffset = 0;    // the context time and the position play began at
+
+function stopAudio() {
+  if (audioSrc) {
+    audioSrc.onended = null;
+    try { audioSrc.stop(); } catch (e) { /* already stopped */ }
+    audioSrc = null;
+  }
+  playAudioBtn.textContent = "▶ Play sound";
+}
+
+// Seconds into the sound, or null when it is not playing.
+function audioPosition() {
+  if (!audioSrc || !audioBuf) return null;
+  const t = audioOffset + audioCtx.currentTime - audioStarted;
+  return audioSrc.loop ? t % audioBuf.duration : Math.min(t, audioBuf.duration);
+}
+
+function playAudio(from = 0) {
+  if (!audioSamples) return;
+  const out = audioOut();
+  stopAudio();
   audioSrc = audioCtx.createBufferSource();
-  audioSrc.buffer = audioBuf;
+  audioSrc.buffer = audioBuffer();
   audioSrc.loop = loopAudio.checked;
-  audioSrc.connect(audioCtx.destination);
-  audioSrc.start();
+  audioSrc.connect(out);
+  audioSrc.onended = stopAudio;
+  audioStarted = audioCtx.currentTime;
+  audioOffset = from;
+  audioSrc.start(0, from);
+  playAudioBtn.textContent = "■ Stop";
 }
 
 // ── overlay + misc ──────────────────────────────────────────────────────────────────────────
@@ -6548,7 +6742,14 @@ $("horizon-bands").addEventListener("click", (ev) => {
   // calling it again is safe; the guard is for the buttons existing before the first render does.
   if (payload) drawDiagnostics();
 });
-playAudioBtn.addEventListener("click", playAudio);
+playAudioBtn.addEventListener("click", () => { if (audioSrc) stopAudio(); else playAudio(); });
+loopAudio.addEventListener("change", () => {
+  if (!audioSrc) return;
+  const at = audioPosition();
+  audioSrc.loop = loopAudio.checked;
+  audioStarted = audioCtx.currentTime;
+  audioOffset = at;
+});
 renderBtn.addEventListener("click", render);
 
 // ── boot ────────────────────────────────────────────────────────────────────────────────────
@@ -6560,8 +6761,7 @@ function setBySelId() {
   return DRUM_MODELS.includes(modelSel.value) ? "drum-set-by" : "plate-set-by";
 }
 
-function applyUrlParams() {
-  const q = new URLSearchParams(location.search);
+function applyUrlParams(q) {
   const m = q.get("model");
   if (m && [...modelSel.options].some((o) => o.value === m)) modelSel.value = m;
   populateDomain(modelSel.value);          // options depend on the (possibly just-set) model
@@ -6598,10 +6798,10 @@ function applyUrlParams() {
 //     SNAPS are all reported rather than swallowed ("the snap is the resolution");
 //   · it must run AFTER applyModelRanges(), which rewrites `val` for the selected model and would
 //     otherwise overwrite whatever the link asked for.
-function applyUrlSliders() {
+function applyUrlSliders(q) {
   const notes = [];
-  new URLSearchParams(location.search).forEach((raw, key) => {
-    if (key === "model" || key === "domain") return;
+  q.forEach((raw, key) => {
+    if (key === "model" || key === "domain" || key === "view") return;
     // The plate's selects, set by applyUrlParams; a value no option carries is reported, not
     // swallowed (the rule above, for a select).
     const selId = { controls: "controls", material: "plate-material", set_by: setBySelId(),
@@ -6638,12 +6838,61 @@ function applyUrlSliders() {
   if (notes.length) console.warn("deep-link parameters not applied as given: " + notes.join("; "));
 }
 
+// The page's other controls and what index.html opens them at, by request key.
+const SELECTS = [["material", "plate-material"], ["grain", "plate-grain"], ["head", "drum-head"],
+                 ["walls", "drumroom-walls"], ["string_material", "string-material"],
+                 ["split", "coupled-split"], ["detune_tuning", "coupled-detune"],
+                 ["sweep_grid", "coupled-sweep"]];
+const CHECKS = [["nonlinear", "nonlinear"], ["seed_velocity", "seed-velocity"],
+                ["ring_time", "coupled-ring"]];
+
+// Put the page in the state a deep link describes, from a clean start: every control the link does
+// not name is at that model's default, whatever was on the page before.
+function loadQuery(q) {
+  for (const k in sliders) {
+    const h = homeOf[k], inp = sliders[k];
+    inp.min = String(h.min); inp.max = String(h.max); inp.step = String(h.step);
+    fixedOf[k] = h.fixed; unitOf[k] = h.unit;
+    setSlider(k, h.val);
+  }
+  rerangedBefore = [];
+  for (const id of [...SELECTS.map(([, i]) => i), "plate-set-by", "drum-set-by"]) {
+    $(id).selectedIndex = 0;
+  }
+  for (const [, id] of CHECKS) $(id).checked = $(id).defaultChecked;
+  controlsSel.innerHTML = domainSel.innerHTML = "";   // so neither keeps the last page's choice
+  applyUrlParams(q);
+  applyModelRanges();
+  applyUrlSliders(q);
+  updateVisibility();
+  updateLambdaHint();
+  updateGuitarHint();
+}
+
+// The deep link for the page as it stands: the model, its selects, and every slider shown for it
+// that is off its default, in the backend's units. loadQuery of this gives this state back.
+function currentQuery() {
+  const m = modelSel.value;
+  const q = new URLSearchParams({ model: m });
+  if (DOMAIN_MODELS.includes(m)) q.set("domain", domainSel.value);
+  if (!$("controls-field").hidden) q.set("controls", controlsSel.value);
+  // Gated by updateVisibility, on the control itself or on a group it sits in.
+  const gated = (el) => !!el.closest("[hidden]");
+  const shown = [...SELECTS, ["set_by", setBySelId()]];
+  for (const [key, id] of shown) if (!gated($(id)) && $(id).value !== "") q.set(key, $(id).value);
+  for (const [key, id] of CHECKS) {
+    if (!gated($(id)) && $(id).checked !== $(id).defaultChecked) q.set(key, $(id).checked ? "1" : "0");
+  }
+  for (const k in sliders) {
+    if (!gated(sliders[k]) && Math.abs(+sliders[k].value - defaultOf[k]) > 1e-9) {
+      q.set(k, String(+(+sliders[k].value * scaleOf[k]).toPrecision(12)));
+    }
+  }
+  return q;
+}
+
 buildSliders();
-applyUrlParams();
-applyModelRanges();
-applyUrlSliders();
-updateVisibility();
-updateLambdaHint();
+loadQuery(new URLSearchParams(location.search));
 speedVal.textContent = speed.toFixed(3) + "×";
 requestAnimationFrame(tick);
-render();                              // auto-render the defaults on load
+// studio.js, loaded next, picks the opening sound and calls render().

@@ -3,45 +3,73 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Physical Synthesis — viewer</title>
+  <title>Physical Synthesis</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
   <header>
-    <h1>Physical Synthesis <span class="sub">— string · membrane · plate viewer</span></h1>
-    <div class="status" id="status">ready</div>
+    <h1>Physical Synthesis <span class="sub">— instruments computed from their physics</span></h1>
+    <!-- Play shows the sound and a player's controls; Lab shows everything. The same page either
+         way: nothing a view hides stops being sent. -->
+    <div class="seg" id="view-switch" role="group" aria-label="View">
+      <button type="button" data-view="play" title="Sounds, pitch and keyboard">Play</button
+      ><button type="button" data-view="lab" title="Every parameter and every measurement">Lab</button>
+    </div>
+    <div class="status" id="status" role="status">ready</div>
   </header>
 
   <main>
     <!-- ░░ controls ░░ -->
     <aside class="panel">
+      <div class="group" id="sounds">
+        <h2>Sounds</h2>
+        <div id="presets"></div>
+        <div id="my-sounds" hidden></div>
+        <div class="row-buttons">
+          <button type="button" id="save-sound" title="Keep these settings in this browser">Save this sound</button>
+          <button type="button" id="copy-link" title="A link that opens this sound">Copy link</button>
+        </div>
+      </div>
+
       <div class="group">
         <label class="field">
-          <span>Model</span>
+          <span>Instrument</span>
           <select id="model">
-            <option value="ideal">Ideal string</option>
-            <option value="stiff">Stiff string</option>
-            <option value="damped">Damped stiff string</option>
-            <option value="tension">Tension-modulated string (nonlinear)</option>
-            <option value="bow">Bowed string (nonlinear exciter)</option>
-            <option value="geometric">Geometrically-exact string (u·w·v)</option>
-            <option value="sympathetic">Sympathetic strings (coupled, ×2)</option>
-            <option value="jawari">Jawari — buzzing bridge (sitar/tanpura, #8)</option>
-            <option value="juari">Juari — tanpura cotton thread (tunable buzz, #8)</option>
-            <option value="fret">Fret / flat rail — buzz (contact, #8)</option>
-            <option value="bore">Acoustic bore + bell (clarinet, wind)</option>
-            <option value="reed">Dynamic reed → bore (clarinet speaks, wind)</option>
-            <option value="body">String → modal body + radiation (bridge, #body)</option>
-            <option value="platebody">String → plate body — soundboard/cymbal you watch ring (#5/#5b)</option>
-            <option value="radbody">String → RADIATION-LOADED body — the air pushes back (∫P_rad)</option>
-            <option value="airload">String → body + air IMPEDANCE Z(ω) — the air stores as well as radiates</option>
-            <option value="airbox">String → body → a 3-D ROOM — the air has a shape (#12H)</option>
-            <option value="membrane">Membrane (2D drum)</option>
-            <option value="mallet">Mallet → drum (contact, #7)</option>
-            <option value="plate">Kirchhoff plate (2D) — rectangle, or a guitar outline (#5g)</option>
-            <option value="vk">von Kármán plate (nonlinear)</option>
-            <option value="vkroom">Gong/cymbal in a 3-D ROOM — radiation that CHANGES mid-strike</option>
-            <option value="drumroom">Drum in a 3-D ROOM — what the air does to its pitch and ring</option>
+            <optgroup label="Plucked strings">
+              <option value="ideal">Ideal string</option>
+              <option value="stiff">Stiff string</option>
+              <option value="damped">Damped stiff string — guitar, piano</option>
+              <option value="tension">Hard-plucked string — the pitch glides</option>
+              <option value="geometric">Geometrically exact string (no sound)</option>
+            </optgroup>
+            <optgroup label="Buzzing strings">
+              <option value="jawari">Sitar bridge (jawari)</option>
+              <option value="juari">Tanpura thread (juari)</option>
+              <option value="fret">String against a fretboard</option>
+            </optgroup>
+            <optgroup label="Bowed and blown">
+              <option value="bow">Bowed string</option>
+              <option value="reed">Clarinet — reed and bore</option>
+              <option value="bore">Clarinet tube alone, with bell</option>
+            </optgroup>
+            <optgroup label="Strings on a body">
+              <option value="body">String on an instrument body</option>
+              <option value="platebody">String on a soundboard or cymbal</option>
+              <option value="sympathetic">Two strings sharing a bridge</option>
+              <option value="radbody">String on a body — the air pushes back</option>
+              <option value="airload">String on a body — the air also stores energy</option>
+              <option value="airbox">String and body in a 3-D room</option>
+            </optgroup>
+            <optgroup label="Drums">
+              <option value="membrane">Drumhead</option>
+              <option value="mallet">Mallet on a drum</option>
+              <option value="drumroom">Drum in a 3-D room</option>
+            </optgroup>
+            <optgroup label="Plates, gongs and cymbals">
+              <option value="plate">Plate — metal, glass, wood, or a guitar top</option>
+              <option value="vk">Gong or cymbal (nonlinear)</option>
+              <option value="vkroom">Gong or cymbal in a 3-D room</option>
+            </optgroup>
           </select>
         </label>
         <label class="field" data-show="membrane mallet plate vk geometric sympathetic bore reed platebody tension airbox vkroom drumroom damped" style="margin-top:8px">
@@ -50,19 +78,20 @@
         </label>
         <!-- The plate's CONTROL SET (plate mapping plan §7). Its own select because the plate's
              domain select already means supported / free / guitar. Filled from CONTROL_OPTS. -->
-        <label class="field" data-show="plate membrane mallet drumroom vk bow tension ideal stiff jawari juari fret body radbody sympathetic bore reed" style="margin-top:8px">
+        <label class="field" id="controls-field" data-show="plate membrane mallet drumroom vk bow tension ideal stiff jawari juari fret body radbody sympathetic bore reed" style="margin-top:8px">
           <span>Controls</span>
           <select id="controls"></select>
         </label>
       </div>
 
+      <!-- data-lab hides a control in the Play view (style.css); its value is still sent. -->
       <!-- The bore joins this group for L alone. Its medium is AIR — ρ₀ and c₀ are properties of
            the medium, not tunable the way string tension is — so ρ needs an explicit list that
            leaves the bore out, rather than the blanket "every model in this fieldset" it had. -->
-      <fieldset class="group" data-show="ideal stiff damped tension bow geometric sympathetic jawari juari fret body platebody radbody airload airbox membrane mallet plate vk bore reed drumroom" data-hide-musical="plate membrane mallet drumroom vk bore reed">
+      <fieldset class="group" id="physical" data-show="ideal stiff damped tension bow geometric sympathetic jawari juari fret body platebody radbody airload airbox membrane mallet plate vk bore reed drumroom" data-hide-musical="plate membrane mallet drumroom vk bore reed">
         <legend>Physical</legend>
         <div class="slider" data-param="T"   data-min="20"   data-max="800"  data-step="1"     data-val="200"   data-unit="N" data-show="ideal stiff damped tension bow geometric sympathetic jawari juari fret body platebody radbody airload airbox membrane mallet drumroom" data-hide-domain="musical" data-hide-musical="bow tension ideal stiff jawari juari fret body radbody sympathetic platebody"></div>
-        <div class="slider" data-param="rho" data-min="0.001" data-max="0.02" data-step="0.0005" data-val="0.005" data-unit="kg/m²" data-fixed="4" data-show="ideal stiff damped tension bow geometric sympathetic jawari juari fret body platebody radbody airload airbox membrane mallet plate vk drumroom" data-hide-musical="plate tension"></div>
+        <div class="slider" data-param="rho" data-min="0.001" data-max="0.02" data-step="0.0005" data-val="0.005" data-unit="kg/m" data-fixed="4" data-show="ideal stiff damped tension bow geometric sympathetic jawari juari fret body platebody radbody airload airbox membrane mallet plate vk drumroom" data-hide-musical="plate tension"></div>
         <div class="slider" data-param="L"   data-min="0.25" data-max="2.0"  data-step="0.05"  data-val="1.0"   data-unit="m" data-show="ideal stiff damped tension bow geometric sympathetic jawari juari fret body platebody radbody airload airbox bore reed" data-hide-musical="bore reed"></div>
       </fieldset>
 
@@ -76,12 +105,12 @@
            when that model's musical controls are on. -->
       <fieldset class="group" data-musical="damped bow tension ideal stiff jawari juari fret plate membrane mallet drumroom vk body radbody sympathetic platebody bore reed">
         <legend>Musical controls</legend>
-        <div class="slider" data-param="f0" data-min="27.5" data-max="1000" data-step="0.1" data-val="110" data-unit="Hz" data-fixed="1"></div>
+        <div class="slider" data-param="f0" data-min="27.5" data-max="1000" data-step="0.01" data-val="110" data-unit="Hz" data-fixed="2"></div>
         <div class="slider" data-param="inharmonicity" data-min="0" data-max="0.02" data-step="0.0001" data-val="0.0001" data-fixed="4" data-show="damped bow stiff"></div>
         <div class="slider" data-param="t60_low" data-min="0.1" data-max="20" data-step="0.1" data-val="3" data-unit="s" data-fixed="1"></div>
         <div class="slider" data-param="t60_high" data-min="0.05" data-max="10" data-step="0.05" data-val="0.8" data-unit="s" data-fixed="2" data-show="damped bow tension plate membrane mallet drumroom vk"></div>
-        <div class="slider" data-param="f_ref" data-min="200" data-max="8000" data-step="50" data-val="2000" data-unit="Hz" data-fixed="0" data-show="damped bow tension stiff plate membrane mallet drumroom vk"></div>
-        <div class="slider" data-param="sample_rate" data-min="8000" data-max="192000" data-step="50" data-val="44100" data-unit="Hz" data-fixed="0" data-show="damped bow tension stiff jawari juari fret plate membrane mallet"></div>
+        <div class="slider" data-lab data-param="f_ref" data-min="200" data-max="8000" data-step="50" data-val="2000" data-unit="Hz" data-fixed="0" data-show="damped bow tension stiff plate membrane mallet drumroom vk"></div>
+        <div class="slider" data-lab data-param="sample_rate" data-min="8000" data-max="192000" data-step="50" data-val="44100" data-unit="Hz" data-fixed="0" data-show="damped bow tension stiff jawari juari fret plate membrane mallet"></div>
         <p class="hint" id="tuning-hint"></p>
       </fieldset>
 
@@ -172,7 +201,7 @@
         </label>
         <div class="slider" data-param="thickness_mm" data-min="0.2" data-max="30" data-step="0.1" data-val="2" data-unit="mm" data-fixed="1"></div>
         <div class="slider" data-param="custom_E_gpa" data-min="1" data-max="400" data-step="1" data-val="100" data-unit="GPa" data-fixed="0"></div>
-        <div class="slider" data-param="custom_nu" data-min="-0.2" data-max="0.49" data-step="0.01" data-val="0.3" data-fixed="2"></div>
+        <div class="slider" data-lab data-param="custom_nu" data-min="-0.2" data-max="0.49" data-step="0.01" data-val="0.3" data-fixed="2"></div>
         <div class="slider" data-param="custom_density" data-min="100" data-max="20000" data-step="10" data-val="5000" data-unit="kg/m³" data-fixed="0"></div>
         <p class="hint" id="plate-tuning-hint"></p>
       </fieldset>
@@ -213,7 +242,7 @@
         <div class="slider" data-param="Ly" data-min="0.1" data-max="2.0" data-step="0.05" data-val="0.8" data-unit="m" data-domain="rectangle supported free guitar"></div>
       </fieldset>
 
-      <fieldset class="group" data-show="ideal stiff damped tension bow geometric sympathetic jawari juari fret bore reed body platebody radbody airload airbox membrane mallet plate vk drumroom">
+      <fieldset class="group" data-lab data-show="ideal stiff damped tension bow geometric sympathetic jawari juari fret bore reed body platebody radbody airload airbox membrane mallet plate vk drumroom">
         <legend>Discretization</legend>
         <div class="slider" data-param="N"      data-min="16"  data-max="512" data-step="1"    data-val="128" data-show="ideal stiff damped tension bow geometric sympathetic jawari juari fret bore reed body platebody radbody airload airbox membrane mallet plate vk drumroom"></div>
         <div class="slider" data-param="lambda" data-min="0.5" data-max="2.0" data-step="0.01" data-val="1.0" data-show="ideal stiff damped tension bow sympathetic jawari juari fret body platebody radbody airload membrane mallet" data-hide-domain="musical" data-hide-musical="membrane mallet bow tension ideal stiff jawari juari fret"></div>
@@ -233,8 +262,8 @@
         <!-- κ is hidden in the whirl regime: only the SOFT plane whirls (the tongue needs δ > 0, so
              the driven polarization must be the lower one), which forces κ_u = 0 server-side. -->
         <div class="slider" data-param="kappa" data-min="0" data-max="8"   data-step="0.05" data-val="1.0" data-unit="m²/s" data-show="stiff damped tension bow geometric plate" data-hide-domain="whirl musical" data-hide-musical="plate bow tension stiff"></div>
-        <div class="slider" data-param="theta" data-min="0.25" data-max="1" data-step="0.01" data-val="0.28" data-show="stiff damped tension bow geometric plate"></div>
-        <div class="slider" data-param="nu"    data-min="0" data-max="0.45" data-step="0.01" data-val="0.3" data-show="plate vk" data-hide-musical="plate"></div>
+        <div class="slider" data-lab data-param="theta" data-min="0.25" data-max="1" data-step="0.01" data-val="0.28" data-show="stiff damped tension bow geometric plate"></div>
+        <div class="slider" data-lab data-param="nu"    data-min="0" data-max="0.45" data-step="0.01" data-val="0.3" data-show="plate vk" data-hide-musical="plate"></div>
         <div class="slider" data-param="E"     data-min="50" data-max="400" data-step="10" data-val="200" data-unit="GPa" data-scale="1e9" data-fixed="0" data-show="vk"></div>
         <div class="slider" data-param="e"     data-min="0.2" data-max="3.0" data-step="0.1" data-val="1.0" data-unit="mm" data-scale="1e-3" data-fixed="1" data-show="vk"></div>
       </fieldset>
@@ -367,7 +396,7 @@
         <div class="slider" data-param="sigma_body"       data-min="0"      data-max="80"      data-step="1"      data-val="20"      data-unit="s⁻¹" data-fixed="0" data-show="sympathetic body radbody airload airbox" data-hide-domain="normal transfer"></div>
         <!-- platebody's own plate-grid + plate loss (n_plate lowers the guard ceiling K_c; sigma_plate
              gates the verdict, σ=0 → conservation drift, σ>0 → passivity, exactly like the body). -->
-        <div class="slider" data-param="n_plate"          data-min="8"      data-max="24"      data-step="1"      data-val="16"      data-fixed="0" data-show="platebody"></div>
+        <div class="slider" data-lab data-param="n_plate"          data-min="8"      data-max="24"      data-step="1"      data-val="16"      data-fixed="0" data-show="platebody"></div>
         <div class="slider" data-param="sigma_plate"      data-min="0"      data-max="80"      data-step="1"      data-val="0"       data-unit="s⁻¹" data-fixed="0" data-show="platebody"></div>
         <div class="slider" data-param="distance"         data-min="0.5"    data-max="4.0"     data-step="0.1"    data-val="1.0"     data-unit="m" data-fixed="1" data-show="body platebody radbody airload"></div>
         <!-- Batch 15: the radiation LOAD. R = 0 decouples the air and reproduces the read-out-only
@@ -416,12 +445,12 @@
           </select>
         </label>
         <div class="slider" data-param="room_size"     data-min="0.5"  data-max="2.5"  data-step="0.05"  data-val="1.0"  data-unit="× (1.2·0.9·0.8 m)" data-fixed="2" data-show="airbox vkroom drumroom"></div>
-        <div class="slider" data-param="air_h"         data-min="0.02" data-max="0.10" data-step="0.005" data-val="0.03" data-unit="m" data-fixed="3" data-show="airbox vkroom drumroom"></div>
-        <div class="slider" data-param="air_cfl"       data-min="0.3"  data-max="0.99" data-step="0.01"  data-val="0.9"  data-unit="× 1/√3" data-fixed="2" data-show="airbox"></div>
+        <div class="slider" data-lab data-param="air_h"         data-min="0.02" data-max="0.10" data-step="0.005" data-val="0.03" data-unit="m" data-fixed="3" data-show="airbox vkroom drumroom"></div>
+        <div class="slider" data-lab data-param="air_cfl"       data-min="0.3"  data-max="0.99" data-step="0.01"  data-val="0.9"  data-unit="× 1/√3" data-fixed="2" data-show="airbox"></div>
         <div class="slider" data-param="wall_zeta"     data-min="0.1"  data-max="50"   data-step="0.1"   data-val="3.0"  data-unit="ζ = Z/ρ₀c₀" data-fixed="1" data-show="airbox vkroom" data-domain="absorbing baffled suspended"></div>
         <div class="slider" data-param="mic_position"  data-min="0.15" data-max="1.0"  data-step="0.01"  data-val="0.8"  data-fixed="2" data-show="airbox vkroom drumroom"></div>
-        <div class="slider" data-param="slice_position" data-min="0"   data-max="1"    data-step="0.01"  data-val="0.5"  data-fixed="2" data-show="airbox vkroom drumroom"></div>
-        <div class="slider" data-param="plate_N" data-min="8" data-max="16" data-step="1" data-val="16" data-fixed="0" data-show="vkroom"></div>
+        <div class="slider" data-lab data-param="slice_position" data-min="0"   data-max="1"    data-step="0.01"  data-val="0.5"  data-fixed="2" data-show="airbox vkroom drumroom"></div>
+        <div class="slider" data-lab data-param="plate_N" data-min="8" data-max="16" data-step="1" data-val="16" data-fixed="0" data-show="vkroom"></div>
         <p class="hint" id="airbox-hint"></p>
         <p class="hint" id="vkroom-hint"></p>
         <p class="hint" id="drumroom-hint" data-show="drumroom"></p>
@@ -580,33 +609,68 @@
         <!-- Hidden for the phantom regime: its window is fixed physics, not a preference. At 0.05 s
              the weakest phantom (2f₁) sits inside its neighbours' leakage skirts and is mislocated
              by 0.52 Hz (vs 0.039 Hz at 0.10 s), collapsing its margin to f₂ from 170× to 8×. -->
-        <div class="slider" data-param="animation_window" data-min="0.01" data-max="0.3" data-step="0.005" data-val="0.06" data-unit="s" data-fixed="3" data-hide-domain="phantom"></div>
+        <div class="slider" data-lab data-param="animation_window" data-min="0.01" data-max="0.3" data-step="0.005" data-val="0.06" data-unit="s" data-fixed="3" data-hide-domain="phantom"></div>
       </fieldset>
 
-      <button id="render" class="primary">Render</button>
-      <label class="check"><input type="checkbox" id="autorender" checked /> auto-render on change</label>
+      <div class="render-bar">
+        <button id="render" class="primary">Render</button>
+        <label class="check"><input type="checkbox" id="autorender" checked /> render on every change</label>
+      </div>
     </aside>
 
     <!-- ░░ stage ░░ -->
     <section class="stage">
       <div class="canvas-wrap">
-        <canvas id="string" width="900" height="380"></canvas>
+        <canvas id="string" width="900" height="380" role="img" aria-label="Slow-motion animation of the instrument"></canvas>
+        <div class="progress" aria-hidden="true"></div>
         <div class="overlay" id="canvas-msg">Press <b>Render</b> to simulate.</div>
+      </div>
+
+      <div class="sound-bar">
+        <div class="sound-row">
+          <button id="play-audio" class="primary" title="Space bar">▶ Play sound</button>
+          <label class="check" id="loop-audio-label"><input type="checkbox" id="loop-audio" /> loop</label>
+          <label class="check"><input type="checkbox" id="auto-play" checked /> play when ready</label>
+          <span class="pitch" id="sound-pitch"></span>
+          <label class="volume">volume
+            <input type="range" id="volume" min="0" max="1" step="0.01" value="0.8" />
+          </label>
+          <button type="button" id="download-wav" title="48 kHz, 32-bit float, mono">Download WAV</button>
+        </div>
+        <canvas id="waveform" width="900" height="70" role="img" aria-label="Waveform. Click to play from there."></canvas>
+        <span class="hint" id="audio-note" hidden></span>
+      </div>
+
+      <div class="keys-card" id="keys-card">
+        <div class="sound-row">
+          <div class="seg" id="keys-mode" role="group" aria-label="What a key does">
+            <button type="button" data-keys="play">Play keys</button
+            ><button type="button" data-keys="tune">Set pitch</button>
+          </div>
+          <span class="hint" id="keys-note"></span>
+          <span class="keys-tools">
+            <button type="button" id="octave-down" aria-label="Keyboard one octave down" title="Z">−</button>
+            <span class="mono" id="octave-label"></span>
+            <button type="button" id="octave-up" aria-label="Keyboard one octave up" title="X">+</button>
+            <label class="check"><input type="checkbox" id="let-ring" checked /> let ring</label>
+            <button type="button" id="midi-connect" hidden>Connect MIDI</button>
+          </span>
+        </div>
+        <div class="keyboard" id="keyboard" role="group" aria-label="Piano keyboard"></div>
       </div>
 
       <div class="transport">
         <button id="anim-toggle">⏸ Pause</button>
         <label class="speed">
-          slow-mo
+          slow motion
           <input type="range" id="speed" min="0.002" max="0.5" step="0.002" value="0.02" />
           <span id="speed-val" class="mono">0.020×</span>
         </label>
-        <input type="range" id="scrub" min="0" max="0" step="1" value="0" />
-        <button id="play-audio" class="primary">▶ Play sound</button>
-        <label class="check" id="loop-audio-label"><input type="checkbox" id="loop-audio" /> loop</label>
-        <span class="hint" id="audio-note" hidden></span>
+        <input type="range" id="scrub" min="0" max="0" step="1" value="0" aria-label="Animation position" />
       </div>
 
+      <details class="measurements" id="measurements" open>
+      <summary>Measurements — accuracy, energy and spectrum</summary>
       <!-- The resolution horizon: how far up the spectrum THIS configuration is still in tune.
            Two readings, because a horizon in hertz is family-dependent and the same horizon in
            mode index is not (docs/dev/resolution-horizon-plan.md 8.5). The cents buttons retune
@@ -634,9 +698,11 @@
           <p class="readout" id="partials-readout"></p>
         </div>
       </div>
+      </details>
     </section>
   </main>
 
   <script src="/app.js"></script>
+  <script src="/studio.js"></script>
 </body>
 </html>
