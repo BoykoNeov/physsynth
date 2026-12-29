@@ -199,4 +199,4 @@ throat, and a reed on a bell looked for beside the tube's own note (29 cents out
 
 ## 9. Next
 
-Not chosen. Nearest: tone holes, a lip reed for the bell, or the flared mouth's own radiation.
+Tone holes were chosen (`docs/dev/tone-hole-plan.md`). After them, not chosen: a lip reed for the bell, or the flared mouth's own radiation.

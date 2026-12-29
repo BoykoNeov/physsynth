@@ -160,6 +160,9 @@ pub fn bore_t60(l: f64, r_ratio: f64, c0: f64) -> f64 {
 /// A tapered tube has no such shape in closed form: `march` solves its nodes one after another at a
 /// trial frequency instead, from the closed end to the other, and the start is its lossless partial.
 ///
+/// With tone holes the partials are counted as the peaks of [`input_impedance`], which is where a
+/// reed finds them: past the frequency where open holes let the wave by, they are no longer even.
+///
 /// `None` when the left end is not closed, the right end is, the bore carries the flat `sigma`, or
 /// there is no such partial (a tube so narrow that it does not ring).
 pub fn tube_resonance(p: &Params, m: usize) -> Option<(f64, f64)> {
@@ -167,10 +170,10 @@ pub fn tube_resonance(p: &Params, m: usize) -> Option<(f64, f64)> {
         return None;
     }
     let one = cx(1.0, 0.0);
-    let tapered = !p.is_cylinder();
+    let tapered = !p.is_cylinder() || p.tone_holes.is_some();
     let miss = |s: Cx| -> Cx {
         if tapered {
-            return march(p, s);
+            return march(p, s, cx(0.0, 0.0));
         }
         let zeta = (s * -p.k).exp();
         let d = (one - zeta) * (1.0 / p.k);
@@ -205,7 +208,9 @@ pub fn tube_resonance(p: &Params, m: usize) -> Option<(f64, f64)> {
         End::Unflanged => open_end::BRANCHES[0].0 * p.radius,
         _ => 0.0,
     };
-    let start = if tapered {
+    let start = if p.tone_holes.is_some() {
+        2.0 * PI * impedance_peak(p, m)?
+    } else if tapered {
         lossless(p, m)? * p.l / (p.l + outside)
     } else {
         (2 * m - 1) as f64 * PI * p.c0 / (2.0 * (p.l + outside))
@@ -243,11 +248,11 @@ pub fn tube_resonance(p: &Params, m: usize) -> Option<(f64, f64)> {
 }
 
 /// How far a bore closed on the left is from ringing freely at the complex frequency `s`: with one
-/// unit of pressure at the closed end, what is left over at the other.
+/// unit of pressure at the closed end and a flow `driven` into it, what is left over at the other.
 ///
 /// The scheme's own steps with `p^n = P zeta^-n`, node by node: a segment's flow from the node before
 /// it, the next node's pressure from the segment. `zeta`, `d` and `mean` as in [`tube_resonance`].
-fn march(p: &Params, s: Cx) -> Cx {
+fn march(p: &Params, s: Cx, driven: Cx) -> Cx {
     let one = cx(1.0, 0.0);
     let zeta = (s * -p.k).exp();
     let d = (one - zeta) * (1.0 / p.k);
@@ -257,11 +262,31 @@ fn march(p: &Params, s: Cx) -> Cx {
         Some(w) => w.drag(warped, i),
         None => (cx(0.0, 0.0), cx(0.0, 0.0)),
     };
-    let (mut pressure, mut flow) = (one, cx(0.0, 0.0));
+    // What the holes hang on the nodes: on each alone, and between it and the next.
+    let zero = cx(0.0, 0.0);
+    let (mut own, mut shared) = (Vec::new(), Vec::new());
+    if let Some(holes) = &p.tone_holes {
+        (own, shared) = (vec![zero; p.n + 1], vec![zero; p.n + 1]);
+        for (j, (a, b), y) in holes.admittances(warped, p) {
+            let y = y * mean / zeta;
+            own[j] = own[j] + y * (a * a);
+            own[j + 1] = own[j + 1] + y * (b * b);
+            shared[j] = shared[j] + y * (a * b);
+        }
+    }
+    let (mut pressure, mut flow, mut before) = (one, driven, zero);
     for j in 0..p.n {
         let (v, t) = drag(j);
         flow = flow - (d + mean * t) * pressure * p.c[j] / zeta;
-        pressure = pressure - (d + mean * v) * flow * p.m[j];
+        let push = (d + mean * v) * p.m[j];
+        if let (Some(&y), Some(&next)) = (own.get(j), shared.get(j)) {
+            let last = if j > 0 { shared[j - 1] } else { zero };
+            // The next node pulls on this one, and it is this flow that sets it.
+            flow = flow - (y + next) * pressure - last * before;
+            flow = flow / (one - next * push);
+        }
+        before = pressure;
+        pressure = pressure - push * flow;
     }
     let y = match p.bc_right {
         End::Radiating => cx(1.0 / p.r_bell, 0.0),
@@ -274,6 +299,42 @@ fn march(p: &Params, s: Cx) -> Cx {
         .as_ref()
         .map_or(cx(0.0, 0.0), |w| w.node_drag(warped, p.n));
     flow - ((d + mean * t) * p.c[p.n] + mean * y) * pressure / zeta
+}
+
+/// The impedance (Pa s/m³) a steady flow into the closed left end meets at `f` Hz, for the discrete bore
+/// itself. `None` as for [`tube_resonance`], and at or above half the sample rate.
+pub fn input_impedance(p: &Params, f: f64) -> Option<Cx> {
+    let fits = p.bc_left == End::Closed && p.bc_right != End::Closed && p.sigma == 0.0;
+    if !(fits && f > 0.0 && f < 0.5 * p.fs) {
+        return None;
+    }
+    let s = cx(0.0, 2.0 * PI * f);
+    // What is left over is linear in the flow in, and must be nothing.
+    let still = march(p, s, cx(0.0, 0.0));
+    let driven = march(p, s, cx(1.0, 0.0)) - still;
+    // `march` books a flow at the half step; the pressure it drives is the step's mean.
+    let zeta = (s * -p.k).exp();
+    Some(driven / still * -1.0 * ((cx(1.0, 0.0) + zeta) * 0.5) / zeta)
+}
+
+/// The `m`th peak of the input impedance from below (Hz).
+fn impedance_peak(p: &Params, m: usize) -> Option<f64> {
+    let step = p.c0 / (80.0 * p.l);
+    let size = |f: f64| input_impedance(p, f).map(Cx::abs);
+    let (mut before, mut here, mut found) = (0.0, size(step)?, 0);
+    for i in 2.. {
+        let next = size(i as f64 * step)?;
+        if here > before && here >= next {
+            found += 1;
+            if found == m {
+                // The top of the parabola through the three.
+                let bend = before - 2.0 * here + next;
+                return Some(((i - 1) as f64 + 0.5 * (before - next) / bend) * step);
+            }
+        }
+        (before, here) = (here, next);
+    }
+    None
 }
 
 /// Partial `m` (rad/s) of the same shape without losses and ideally open, found by counting: the

@@ -76,6 +76,11 @@ pub struct OpenEnd {
 }
 
 impl OpenEnd {
+    /// Flow out per unit of the opening's mean pressure.
+    pub(crate) fn gain(&self) -> f64 {
+        self.gain
+    }
+
     pub(crate) fn new(a: f64, c0: f64, z0: f64, k: f64) -> OpenEnd {
         let k = k * c0 / a;
         let branches = BRANCHES.map(|(l, r, stiff)| {
@@ -118,16 +123,26 @@ impl EndState {
         a: f64,
         radiated: &mut f64,
     ) -> (f64, f64) {
-        let memory: f64 = end
-            .branches
+        let memory = self.memory(end);
+        let b = 0.5 * end.gain;
+        let p_new = (a * p_rigid - b * p_old - memory) / (a + b);
+        let mean = 0.5 * (p_new + p_old);
+        self.advance(end, mean, radiated);
+        (p_new, end.gain * mean + memory)
+    }
+
+    /// The flow out over the next step if the pressure stayed at zero.
+    pub(crate) fn memory(&self, end: &OpenEnd) -> f64 {
+        end.branches
             .iter()
             .zip(self.flow.iter().zip(&self.held))
             .map(|(b, (&i, &v))| (i - b.push * v) / b.den)
             .sum::<f64>()
-            / end.z0;
-        let b = 0.5 * end.gain;
-        let p_new = (a * p_rigid - b * p_old - memory) / (a + b);
-        let mean = 0.5 * (p_new + p_old);
+            / end.z0
+    }
+
+    /// Step the branches under the opening's mean pressure, booking what radiated.
+    pub(crate) fn advance(&mut self, end: &OpenEnd, mean: f64, radiated: &mut f64) {
         let mut lost = CONDUCTANCE * mean * mean;
         for (b, (i, v)) in end
             .branches
@@ -140,7 +155,6 @@ impl EndState {
             lost += b.r * flow * flow;
         }
         *radiated += end.joules * end.k * lost;
-        (p_new, end.gain * mean + memory)
     }
 
     /// Energy held outside the end (J): the moving air and the resonant branches.

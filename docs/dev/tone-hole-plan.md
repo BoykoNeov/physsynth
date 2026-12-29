@@ -1,0 +1,103 @@
+# Tone holes: open them and the note goes up
+
+Asked for by the human, 2026-12-29. Part 1, the core, is done; the pages are not started (§6).
+
+## 1. What a hole is
+
+To a wave much longer than the hole is wide, a T-junction (Keefe 1982): a branch to the side, and a
+small *negative* mass in the tube, where the main flow finds more room. For a hole of radius `b` through
+a wall `t` in a bore of radius `a`, `d = b/a`, the T is five lengths:
+
+| length | what | formula |
+|---|---|---|
+| `t_a` open | the bore's own air, shortened | `(-0.35 + 0.06 tanh(2.7 t/b)) b d²` |
+| `t_a` shut | | `(-0.12 - 0.17 tanh(2.4 t/b)) b d²` |
+| `t_i` | the air turning in | `(0.822 - 0.095d - 1.566d² + 2.138d³ - 1.640d⁴ + 0.502d⁵) b` |
+| `t_m` | the gap between a disc and a round tube, less the same outside | `g(a) - g(a+t)`, `g(r) = b²/8r (1 + 0.207 (b/r)³)` |
+| `t_r` | the air moving outside | `0.8216b - 0.47b (b/(a+t))^0.8` |
+
+Lefebvre and Scavone (JASA 131, 2012), Dalmont, Nederveen and Joly (JSV 244, 2001) and Nederveen et al.
+(1998). **The originals were not read**: the numbers are as printed in arXiv 2409.04853, app. B. That paper
+scales the side branch by the *bore's* impedance; it must be the *hole's* (arXiv 1207.5490, eq. 25).
+Checked independently: both `t_a` meet at `-0.29 b d²` in a deep hole, which cannot know whether it is
+shut; `t_i` and `t_r` tend to the flanged pipe's `0.82 b`; `t_m` against its integral.
+
+## 2. The ruler
+
+`physsynth_analysis::tone_hole`: transfer matrices, Kirchhoff's walls in bore and chimney, Levine and
+Schwinger's openings, `t_m` integrated. It shares the published fits with the core and nothing else, so
+it cannot say how good the fits are.
+
+## 3. The model
+
+`physsynth_core::tone_hole`, `Params::with_tone_holes`. All parts positive, so passive whatever the fits.
+
+- **Side branch:** mass, spring, and with no finger on it mass and `open_end`'s circuit. The chimney
+  splits a third and two thirds: a shut hole then has its right volume *and* first mass.
+- **Negative mass:** a segment lighter by `f` is the old one with `M(1-f)/f` *beside* it. A lighter segment
+  in the explicit scheme would break `lambda = 1`. The share is spread over the hole's width, so it
+  works on any grid.
+- **That mass must be rubbed too.** Without the segment's own drag, a steady flow leaks into the loop of
+  the two and dies over seconds. It showed only as 3e-8 in the kick bar (now 2e-14).
+- **Between two nodes** a hole hangs on both, behind a mass `z(1-z)M`: exactly the air between. Without
+  it the first note of six open holes was 1.6 to 3.1 cents off at `N = 128`; with it, under 0.1.
+- **The solve** is one symmetric tridiagonal system over the nodes the holes touch, factored once.
+
+A hole must lie between the second and the last-but-one node, clear of its neighbours; a reed at node 0
+and an open end at node `N` keep their own scalar solves.
+
+## 4. How close
+
+Peaks of the input impedance, 16 mm by 0.6 m, six holes over the lower half, `N = 256`, cents from the
+ruler (`cargo run --release -p physsynth-core --example tone_hole_probe`):
+
+| hole radius, wall, open | peak 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| 2.5, 4 mm, 0 open | 139.3 Hz: +0.02 | +0.00 | +0.01 | +0.00 | -0.00 | +0.00 | +0.00 | +0.00 |
+| 2.5, 4 mm, 1 open | 148.4 Hz: +0.05 | +0.04 | +0.07 | +0.08 | +0.08 | +0.06 | +0.02 | +0.00 |
+| 2.5, 4 mm, 6 open | 228.9 Hz: +0.08 | +0.15 | +0.60 | +0.35 | +0.30 | +0.17 | +0.16 | +0.10 |
+| 4.0, 4 mm, 0 open | 139.4 Hz: +0.09 | +0.02 | +0.03 | +0.02 | +0.02 | +0.02 | +0.02 | +0.03 |
+| 4.0, 4 mm, 1 open | 152.4 Hz: +0.13 | +0.09 | +0.15 | +0.21 | +0.30 | +0.38 | +0.22 | +0.05 |
+| 4.0, 4 mm, 6 open | 240.1 Hz: +0.09 | +0.18 | +0.47 | +2.37 | +1.22 | +1.11 | +1.08 | +0.70 |
+| 5.5, 4 mm, 0 open | 139.6 Hz: +0.23 | +0.05 | +0.07 | +0.07 | +0.06 | +0.09 | +0.07 | +0.12 |
+| 5.5, 4 mm, 1 open | 155.0 Hz: +0.27 | +0.18 | +0.31 | +0.51 | +0.82 | +1.48 | +1.44 | +0.30 |
+| 5.5, 4 mm, 6 open | 245.8 Hz: +0.10 | +0.32 | +0.78 | +3.89 | +7.81 | +4.32 | +5.11 | +4.20 |
+| 4.0, 10 mm, 0 open | 138.9 Hz: +0.09 | +0.02 | +0.04 | +0.03 | +0.03 | +0.05 | +0.05 | +0.10 |
+| 4.0, 10 mm, 1 open | 149.3 Hz: +0.12 | +0.02 | -0.04 | -0.19 | -0.36 | -0.45 | -0.25 | +0.04 |
+| 4.0, 10 mm, 6 open | 232.9 Hz: +0.07 | -0.14 | -1.49 | -1.80 | -1.95 | -1.33 | -1.79 | -1.51 |
+
+**Not in the model:**
+
+- `t_i` grows with frequency (eq. B8). With 4 mm walls it is most of the later
+  columns: with that term off in the ruler too, they shrink with the grid. A passive stand-in would ring somewhere in the audible band.
+- A deep chimney is one spring, not a tube: part of what the 10 mm row shows.
+- Sound going from hole to hole outside. In neither model nor ruler, so not in the table.
+- A hole's jets when blown hard, and a finger pad's give.
+
+## 5. Bars
+
+Eleven in core's `tests/tone_hole.rs`, four in the ruler's module.
+
+| claim | measured |
+|---|---|
+| first three peaks, five fingerings and a second gas and tube; the first of a wide hole in a thin wall | ≤ 0.45 c, heights within 0.5% |
+| a hole anywhere between two nodes, 7 mm apart | ≤ 0.17 c |
+| the steps against the solved impedance, a kick at 4 frequencies | 2e-14 |
+| books: two shapes, three pairs of ends, walls or not, `lambda` 1 and 0.7 | < 1e-10 |
+| widest holes, `lambda = 1`, 20,000 steps | never grows |
+| the air blown in leaves by the openings | < 1e-6 |
+| a reed, breath at half closing, 0 / 2 / 4 / 6 open | 137.7 / 161.9 / 191.3 / 233.3 Hz, 22 to 45 c flat of the tube |
+
+**Plants, each red (15):** the outside left out of `t_m`; the open `t_a` for the shut; the negative mass left out, or not
+rubbed; no air between nodes; the hole's flow given to the wrong node; the chimney split in halves; either mass or the
+spring of the chimney not rubbed; no spring; the node's walls left out of the solve; the bore's radius taken from the
+node before; a fixed density in the spring; the thin wall's excess dropped. The last was red only as a hole wrongly accepted
+until a wide hole in a thin wall joined the peaks (-1.8 c planted, +0.2 c not).
+
+`tube_resonance` counts partials as peaks of `wind_tuning::input_impedance` once a tube has holes: past
+the frequency where open holes let the wave by, they are no longer evenly spaced.
+
+## 6. Next: the human's call
+
+- **On the pages:** a set of holes with fingers to lift, or a scale to play with holes placed for it.
+- **Fingers that move during a note.** The core takes one fingering per run.

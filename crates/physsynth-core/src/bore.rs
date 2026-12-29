@@ -156,6 +156,7 @@
 use crate::open_end::{EndState, OpenEnd};
 use crate::pyfloat::scalar_pow;
 use crate::sparse::Csr;
+use crate::tone_hole::{HoleError, HoleState, Holes, ToneHole};
 use crate::wall_loss::{WallAir, WallError, WallState, Walls};
 
 /// A per-end termination.
@@ -327,6 +328,8 @@ pub struct Params {
     pub walls: Option<Walls>,
     /// The circuit at each [`End::Unflanged`] end, left then right.
     pub open_end: [Option<OpenEnd>; 2],
+    /// Holes in its side, if any ([`Self::with_tone_holes`]).
+    pub tone_holes: Option<Holes>,
 }
 
 impl Params {
@@ -447,6 +450,7 @@ impl Params {
             z0,
             walls: None,
             open_end,
+            tone_holes: None,
         })
     }
 
@@ -539,6 +543,21 @@ impl Params {
         self.a_left = (self.c[0] / self.k) * walls.node_gain(0);
         self.a_right = (self.c[self.n] / self.k) * walls.node_gain(self.n);
         self.walls = Some(walls);
+        // Holes already there were built without walls, and fit still.
+        if let Some(Ok(holes)) = self
+            .tone_holes
+            .as_ref()
+            .map(|h| Holes::new(&self, h.list()))
+        {
+            self.tone_holes = holes;
+        }
+        Ok(self)
+    }
+
+    /// The same tube with holes in its side, in order from the left ([`crate::tone_hole`]). They replace
+    /// any it had; an empty list leaves none.
+    pub fn with_tone_holes(mut self, holes: &[ToneHole]) -> Result<Params, HoleError> {
+        self.tone_holes = Holes::new(&self, holes)?;
         Ok(self)
     }
 
@@ -828,6 +847,8 @@ pub struct Bore {
     walls: Option<WallState>,
     /// The air outside each [`End::Unflanged`] end, left then right.
     outside: [EndState; 2],
+    /// The air in and around the tone holes; `Some` exactly when [`Params::tone_holes`] is.
+    holes: Option<HoleState>,
 }
 
 impl Bore {
@@ -836,6 +857,7 @@ impl Bore {
         let nodes = p.nodes();
         let n_seg = p.n;
         let walls = p.walls.as_ref().map(|_| WallState::at_rest(&p));
+        let holes = p.tone_holes.as_ref().map(HoleState::at_rest);
         Bore {
             p,
             pressure: vec![0.0; nodes],
@@ -848,6 +870,7 @@ impl Bore {
             scratch: vec![0.0; nodes],
             walls,
             outside: Default::default(),
+            holes,
         }
     }
 
@@ -914,6 +937,7 @@ impl Bore {
         }
         self.u = u_next;
         self.outside = Default::default();
+        self.holes = self.p.tone_holes.as_ref().map(HoleState::at_rest);
         self.radiated_energy = 0.0;
         self.u_out = 0.0;
         self.u_out_prev = 0.0;
@@ -947,7 +971,18 @@ impl Bore {
             &mut self.radiated_energy,
             &self.p,
         );
-        if let Some(u_out) = self.drain_open_ends(&mut p_next, bell) {
+        let sides = match (&self.p.tone_holes, &mut self.holes) {
+            (Some(h), Some(s)) => {
+                Some(s.step(h, &self.pressure, &mut p_next, &mut self.radiated_energy))
+            }
+            _ => None,
+        };
+        let ends = self.drain_open_ends(&mut p_next, bell);
+        let u_out = match (ends, sides) {
+            (Some(e), Some(s)) => Some(e + s),
+            (e, s) => e.or(s),
+        };
+        if let Some(u_out) = u_out {
             self.u_out_prev = self.u_out;
             self.u_out = u_out;
         }
@@ -1002,7 +1037,11 @@ impl Bore {
         };
         let held = |(end, state): (&Option<OpenEnd>, &EndState)| Some(state.energy(end.as_ref()?));
         let ends = self.p.open_end.iter().zip(&self.outside);
-        inside + ends.filter_map(held).sum::<f64>()
+        let outside = inside + ends.filter_map(held).sum::<f64>();
+        match (&self.p.tone_holes, &self.holes) {
+            (Some(h), Some(s)) => outside + s.energy(h),
+            _ => outside,
+        }
     }
 
     /// Total conserved energy `E_bore + radiated_energy` (Joules).
@@ -1018,7 +1057,8 @@ impl Bore {
     /// Energy lost to the walls since the start (Joules), viscous and thermal together; `0` without
     /// [`Params::with_walls`] (the flat `sigma` books nothing).
     pub fn wall_loss(&self) -> f64 {
-        self.walls.as_ref().map_or(0.0, |s| s.lost())
+        let bore = self.walls.as_ref().map_or(0.0, |s| s.lost());
+        self.holes.as_ref().map_or(bore, |h| bore + h.lost())
     }
 
     /// Pressure at node `index` — a microphone pickup.
@@ -1026,7 +1066,8 @@ impl Bore {
         self.pressure[index]
     }
 
-    /// Far-field monopole read-out: the bell's net volume acceleration `dU_out/dt` (m³/s²).
+    /// Far-field monopole read-out: the net volume acceleration `dU_out/dt` (m³/s²) out of every opening,
+    /// the ends and any tone holes together.
     ///
     /// [`crate::radiation::AirRadiation`] reads exactly this, to turn the radiating end into a
     /// listener's pressure.

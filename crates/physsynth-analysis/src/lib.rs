@@ -93,4 +93,5 @@ pub mod open_end;
 pub mod radiation;
 pub mod rotating_wave;
 pub mod spectrum;
+pub mod tone_hole;
 pub mod tube;
