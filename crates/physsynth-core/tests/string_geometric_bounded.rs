@@ -165,7 +165,10 @@ fn half_on_the_longitudinal_field_stops_the_blow_up() {
             for _ in 0..200 {
                 let r = s.step().unwrap().unwrap();
                 // `tol_abs` is 1e-15 of the seed: this is a step not solved to 1e-12.
-                unsolved += usize::from(r.residual.is_nan() || r.residual > 1e3 * r.tol_abs);
+                let failed = r.residual.is_nan() || r.residual > 1e3 * r.tol_abs;
+                // And the report says so: stopping at rounding must not cover for it.
+                assert_eq!(r.converged, !failed, "{:e} of {:e}", r.residual, r.tol_abs);
+                unsolved += usize::from(failed);
                 drift = drift.max((s.energy() / e0 - 1.0).abs());
                 let moving = kinetic(&s.p, &s.u, &s.u_prev)
                     + kinetic(&s.p, &s.w, &s.w_prev)
@@ -254,23 +257,29 @@ fn each_field_steps_at_its_own_weight() {
     assert!(base.with_theta_long(f64::NAN).is_err());
 }
 
-/// Between about 4 and the blow-up the solver reports steps that miss its bar. They are solved: the
-/// bar is 1e-15 of the motion, and rounding alone leaves more than that where `lam_long^2` multiplies
-/// the longitudinal field.
+/// Above about 4 most steps cannot meet the bar: it is 1e-15 of the motion, and rounding alone leaves
+/// more where `lam_long^2` multiplies the longitudinal field. They are solved, and the solver says so
+/// and stops, where it used to factor sixty times and report a failure.
 #[test]
-fn the_steps_that_miss_the_bar_before_the_blow_up_are_solved_to_rounding() {
+fn a_step_solved_to_rounding_is_reported_solved_and_stops_there() {
     let mut s = plucked(
         string(24, 9.0e4, 14.0, 0.28).with_theta_long(0.5).unwrap(),
         8e-3,
     );
-    let (mut missed, mut worst) = (0, 0.0f64);
+    let (mut missed, mut worst, mut most) = (0, 0.0f64, 0);
     for _ in 0..200 {
         let r = s.step().unwrap().unwrap();
-        if !r.converged {
+        assert!(r.converged);
+        assert_eq!(r.at_rounding, r.residual > r.tol_abs);
+        most = most.max(r.iters);
+        if r.at_rounding {
             missed += 1;
             worst = worst.max(1e-15 * r.residual / r.tol_abs);
         }
     }
-    println!("{missed} of 200 missed, the worst by {worst:.1e}");
-    assert!(missed > 0 && worst < 1e-13);
+    println!(
+        "{missed} of 200 above the bar, the worst at {worst:.1e}, {most} factorizations at most"
+    );
+    assert!(missed > 100 && worst < 1e-13 && most < 30);
+    assert_eq!(s.n_not_converged, 0);
 }

@@ -352,7 +352,8 @@ pub const NEWTON_MAXITER_DEFAULT: i64 = 60;
 ///
 /// **Explained since** (2026-12-29, `docs/dev/scientific-hurdles.md` section 6). The energy edge is
 /// where the conserved energy no longer bounds the motion, which can begin at `lam_long = 1.066`
-/// ([`Params::energy_margin`]); the convergence edge is rounding, larger there than `newton_tol`.
+/// ([`Params::energy_margin`]); the convergence edge was rounding, larger there than `newton_tol`, and
+/// is gone: [`solve_newton`] now calls a step solved to rounding solved, and stops.
 ///
 /// The bar sits at 1 rather than the measured-safe 2 to mirror this project's "tune toward
 /// lambda = 1" rule, and to keep 4x of margin on the *convergence* edge -- which, now that the two
@@ -1256,8 +1257,10 @@ pub struct NewtonReport {
     pub y: Vec<f64>,
     /// Iterations taken, in the original's counting: the index at which the residual test passed.
     pub iters: usize,
-    /// Whether the final residual met the bar.
+    /// Whether the step is solved: the residual met the bar, or stopped at rounding above it.
     pub converged: bool,
+    /// Solved, but above the bar: rounding alone leaves as much in the residual ([`rounding_floor`]).
+    pub at_rounding: bool,
     /// `max|r|` at exit — the warning quotes it.
     pub residual: f64,
     /// The bar `newton_tol * max|Y_seed|` — the warning quotes it too.
@@ -1286,6 +1289,11 @@ pub struct NewtonReport {
 /// force is exact only *at* the root. A run that decays under damping keeps its relative bar
 /// automatically; at exact rest the residual is exactly `0.0` (`gradbar V_nl(0, 0) == 0`
 /// identically) and the seed is the answer.
+///
+/// **And it can ask for less than rounding leaves**, which grows as `lam_long^2`. When no step along
+/// the Newton direction lowers the residual, it is at its floor or stuck on the way; a residual under
+/// [`rounding_floor`] is the first, and the solve stops there, solved. Nothing else changes: a step
+/// that meets the bar meets it as before.
 ///
 /// **Uniqueness is deliberately not gated** (the [`crate::bow::BowedString`] and model #9
 /// precedent): *any* root conserves energy exactly, since the telescoping needs only the DG
@@ -1345,13 +1353,19 @@ pub fn solve_newton(
         // only guards the far-from-root transient.
         let f0 = 0.5 * dot(&r, &r);
         let mut t = 1.0;
+        let mut lowered = false;
         for _ls in 0..ARMIJO_MAXITER {
             let y_try: Vec<f64> = (0..y.len()).map(|i| y[i] + t * delta[i]).collect();
             let r_try = residual(&y_try);
             if 0.5 * dot(&r_try, &r_try) < (1.0 - ARMIJO_C * t) * f0 {
+                lowered = true;
                 break;
             }
             t *= 0.5;
+        }
+        if !lowered && max_abs(&r) <= rounding_floor(&y, &rhs3, &q_minus, p) {
+            iters = it;
+            break;
         }
         for (i, yi) in y.iter_mut().enumerate() {
             *yi += t * delta[i];
@@ -1360,13 +1374,34 @@ pub fn solve_newton(
     }
 
     let residual_max = max_abs(&r);
+    // The cap can end a solve still creeping at its floor: solved too.
+    let at_rounding =
+        residual_max > tol_abs && residual_max <= rounding_floor(&y, &rhs3, &q_minus, p);
     Ok(NewtonReport {
         y,
         iters,
-        converged: residual_max <= tol_abs,
+        converged: at_rounding || residual_max <= tol_abs,
+        at_rounding,
         residual: residual_max,
         tol_abs,
     })
+}
+
+/// What rounding alone can leave in the residual at `y`: half an epsilon of the sizes of the terms each
+/// row adds up, the largest row's. An estimate, not a proof; measured, solved steps end at 0.1 to 0.9
+/// of it and failed ones orders of magnitude above (`docs/dev/scientific-hurdles.md` §6).
+fn rounding_floor(y: &[f64], rhs: &[f64], q_minus: &[f64], p: &Params) -> f64 {
+    let sizes = |m: &Csr, v: &[f64]| -> Vec<f64> {
+        let (at, col, val) = (m.indptr(), m.indices(), m.data());
+        (0..m.nrows())
+            .map(|i| (at[i]..at[i + 1]).map(|j| (val[j] * v[col[j]]).abs()).sum())
+            .collect()
+    };
+    let linear = sizes(&p.a3, y);
+    let force = sizes(&p.gm3, &dg_force(&p.gp3.matvec(y), q_minus, p.a));
+    let force_pref = scalar_pow(p.k, 2.0) / p.rho;
+    let row = |i: usize| linear[i] + rhs[i].abs() + force_pref * force[i];
+    0.5 * f64::EPSILON * (0..rhs.len()).map(row).fold(0.0, f64::max)
 }
 
 /// `max |v|`, NumPy's `np.max(np.abs(v))` — an order-independent reduction, which is what makes
