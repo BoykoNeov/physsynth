@@ -76,6 +76,9 @@ pub mod root;
 pub mod sparse;
 #[path = "../../physsynth-core/src/sparse_lu.rs"]
 pub mod sparse_lu;
+// The wind theory's complex numbers, on the same terms: arithmetic, no physics.
+#[path = "../../physsynth-core/src/complex.rs"]
+pub mod complex;
 
 pub mod bessel;
 pub mod damping;
@@ -84,6 +87,7 @@ pub mod duffing;
 pub mod elliptic;
 pub mod horizon;
 pub mod modal;
+pub mod open_end;
 pub mod radiation;
 pub mod rotating_wave;
 pub mod spectrum;

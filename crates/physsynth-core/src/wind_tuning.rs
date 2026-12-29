@@ -54,7 +54,21 @@
 //! flat of the tube's note, and a squeak can be perfectly steady (plan §6), so "settled" alone
 //! would let a squeak steer the search.
 
-use std::f64::consts::LN_10;
+//!
+//! # A tube with real losses: no closed form, but an exact one to solve
+//!
+//! Real walls ([`crate::wall_loss`]) and a real open end ([`crate::open_end`]) pull every partial
+//! flat by its own amount and let each ring for its own time, so the closed forms above do not
+//! hold. The scheme's own resonance condition still is one: [`tube_resonance`] solves it for a
+//! complex frequency, for any loss the bore has but the flat `sigma`, and [`RealTube::length_for`] finds
+//! the length whose first partial is the pitch. The ring times then follow from the tube's width —
+//! the human's call, 2026-12-29 (`docs/dev/wind-loss-plan.md` §5).
+
+use crate::bore::{End, ParamError, Params};
+use crate::complex::{cx, Cx};
+use crate::open_end;
+use crate::wall_loss::{WallAir, WallError};
+use std::f64::consts::{LN_10, PI};
 
 /// What [`tune_bore`] gives.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -125,6 +139,183 @@ pub fn bore_partial(m: usize, l: f64, c0: f64) -> f64 {
 pub fn bore_t60(l: f64, r_ratio: f64, c0: f64) -> f64 {
     let x = r_ratio.min(1.0 / r_ratio);
     3.0 * LN_10 * l / (c0 * x.atanh())
+}
+
+// == real losses =================================================================================
+
+/// Partial `m` (from 1) of a tube closed on the left, as the scheme itself plays it: its frequency
+/// (Hz) and ring time (s), both exact for the discrete bore whatever its walls, right end and
+/// `lambda`. The ring time is infinite when nothing is lost.
+///
+/// With `zeta = exp(-s k)`, `d = (1 - zeta)/k` and `mean = (1 + zeta)/2` standing for a step's
+/// difference and average, the pressure `cos(theta l)` solves every node but the last when
+/// `-4 sin^2(theta/2) = (h/c0)^2 (d + mean v)(d + mean t) / zeta`, `v` and `t` being the walls'
+/// drag on the flow and on the pressure. The last node's half cell and the end's admittance `Y`
+/// then ask for
+///
+/// ```text
+/// cot(N theta) = sin(theta) zeta / (M (d + mean v) mean Y)
+/// ```
+///
+/// `None` when the left end is not closed, the right end is, the bore carries the flat `sigma`, or
+/// there is no such partial (a tube so narrow that it does not ring).
+pub fn tube_resonance(p: &Params, m: usize) -> Option<(f64, f64)> {
+    if p.bc_left != End::Closed || p.bc_right == End::Closed || p.sigma != 0.0 || m == 0 {
+        return None;
+    }
+    let one = cx(1.0, 0.0);
+    let miss = |s: Cx| -> Cx {
+        let zeta = (s * -p.k).exp();
+        let d = (one - zeta) * (1.0 / p.k);
+        let mean = (one + zeta) * 0.5;
+        let warped = d / mean;
+        let (v, t) = match &p.walls {
+            Some(w) => w.drag(warped),
+            None => (cx(0.0, 0.0), cx(0.0, 0.0)),
+        };
+        let series = d + mean * v;
+        let x = series * (d + mean * t) * (p.h / p.c0 * (p.h / p.c0)) / zeta;
+        // theta = 2 asin(z), z^2 = -x/4
+        let z = (x * -0.25).sqrt();
+        let log = (cx(-z.im, z.re) + (one - z * z).sqrt()).ln();
+        let theta = cx(log.im, -log.re) * 2.0;
+        let trig = |a: Cx| {
+            let (u, w) = (cx(-a.im, a.re).exp(), cx(a.im, -a.re).exp());
+            let sin = (u - w) * 0.5;
+            (cx(sin.im, -sin.re), (u + w) * 0.5)
+        };
+        let (sn, cn) = trig(theta * p.n as f64);
+        let y = match p.bc_right {
+            End::Radiating => cx(1.0 / p.r_bell, 0.0),
+            End::Unflanged => open_end::admittance(warped * (p.radius / p.c0)) * (1.0 / p.z0),
+            _ => return cn / sn,
+        };
+        let out = series * mean * y * p.m[p.n - 1] / zeta;
+        cn / sn - trig(theta).0 / out
+    };
+    // Secant steps from the lossless partial of a tube already lengthened by its end.
+    let outside = match p.bc_right {
+        End::Unflanged => open_end::BRANCHES[0].0 * p.radius,
+        _ => 0.0,
+    };
+    let start = (2 * m - 1) as f64 * PI * p.c0 / (2.0 * (p.l + outside));
+    let mut s0 = cx(0.0, start);
+    let mut s1 = cx(-0.01 * start, start);
+    let mut g0 = miss(s0);
+    let mut settled = false;
+    for _ in 0..80 {
+        let g1 = miss(s1);
+        let slope = g1 - g0;
+        if slope.abs() == 0.0 {
+            settled = true;
+            break;
+        }
+        let step = g1 * (s1 - s0) / slope;
+        (s0, g0) = (s1, g1);
+        s1 = s1 - step;
+        if step.abs() <= 1e-12 * s1.abs() {
+            settled = true;
+            break;
+        }
+    }
+    // A root of a neighbour's is not this partial.
+    let near = (s1.im - start).abs() < 0.5 * PI * p.c0 / p.l && s1.im > 0.0;
+    if !(settled && near) {
+        return None;
+    }
+    let t60 = if s1.re < 0.0 {
+        3.0 * LN_10 / -s1.re
+    } else {
+        f64::INFINITY
+    };
+    Some((s1.im / (2.0 * PI), t60))
+}
+
+/// Why a [`RealTube`] cannot be built or tuned.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RealTubeError {
+    /// An input was zero, negative or not finite. Names the input.
+    NonPositive(&'static str),
+    /// The bore refused the geometry.
+    Tube(ParamError),
+    /// The walls refused the gas.
+    Walls(WallError),
+    /// A tube this narrow does not ring at this pitch: friction stops the air before it swings.
+    Overdamped,
+}
+
+impl std::fmt::Display for RealTubeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RealTubeError::NonPositive(name) => write!(f, "{name} must be positive and finite."),
+            RealTubeError::Tube(e) => write!(f, "{e}"),
+            RealTubeError::Walls(e) => write!(f, "{e}"),
+            RealTubeError::Overdamped => write!(
+                f,
+                "a tube this narrow does not ring at this pitch: friction on its walls stops the \
+                 air first."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RealTubeError {}
+
+/// The tube of a wind instrument with real losses, but for its length.
+#[derive(Debug, Clone, Copy)]
+pub struct RealTube {
+    /// Bore radius (m).
+    pub radius: f64,
+    /// Segments; the sample rate follows from `lambda = 1`.
+    pub n: usize,
+    /// The far end: [`End::Unflanged`] for a real one, [`End::Open`] for walls alone.
+    pub end: End,
+    /// Air density (kg/m^3).
+    pub rho0: f64,
+    /// Sound speed (m/s).
+    pub c0: f64,
+    /// What the walls need of the gas.
+    pub air: WallAir,
+}
+
+impl RealTube {
+    /// The bore of length `l` (m) at `lambda = 1`: shut on the left, real walls.
+    pub fn at(&self, l: f64) -> Result<Params, RealTubeError> {
+        Params::new(
+            l,
+            self.c0 / (l / self.n as f64),
+            self.n,
+            self.radius,
+            Some((End::Closed, self.end)),
+            0.0,
+            0.0,
+            self.rho0,
+            self.c0,
+        )
+        .map_err(RealTubeError::Tube)?
+        .with_walls(self.air)
+        .map_err(RealTubeError::Walls)
+    }
+
+    /// The length whose first partial sounds at `f0` (Hz), to rounding.
+    pub fn length_for(&self, f0: f64) -> Result<f64, RealTubeError> {
+        for (name, v) in [("f0", f0), ("c0", self.c0)] {
+            if !(v > 0.0 && v.is_finite()) {
+                return Err(RealTubeError::NonPositive(name));
+            }
+        }
+        // The first partial falls as 1 / (L + the end's own length): rescaling closes in on it.
+        let mut l = self.c0 / (4.0 * f0);
+        for _ in 0..200 {
+            let (f, _) = tube_resonance(&self.at(l)?, 1).ok_or(RealTubeError::Overdamped)?;
+            let next = l * f / f0;
+            if (next / l - 1.0).abs() < 1e-12 {
+                return Ok(next);
+            }
+            l = next;
+        }
+        Err(RealTubeError::Overdamped)
+    }
 }
 
 // == the reed: the played note ===================================================================

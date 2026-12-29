@@ -24,6 +24,7 @@
 //! compressed, before any heat reached the wall.
 
 use crate::bore::Params;
+use crate::complex::{cx, Cx};
 
 /// Branches in each table.
 pub const BRANCHES: usize = 14;
@@ -185,6 +186,17 @@ impl Walls {
         self.air
     }
 
+    /// What the walls add to a segment's inertia and to a node's compliance, per unit of each, at a
+    /// complex frequency `s` (1/s) as the trapezoidal rule sees it.
+    pub(crate) fn drag(&self, s: Cx) -> (Cx, Cx) {
+        let sum = |b: &[Branch]| {
+            b.iter().fold(cx(0.0, 0.0), |acc, b| {
+                acc + s * b.r / (s + cx(2.0 * b.theta / self.k, 0.0))
+            })
+        };
+        (cx(self.steady, 0.0) + sum(&self.visc), sum(&self.therm))
+    }
+
     /// `1 + B`: how much stiffer the thermal layer makes a node's own update.
     ///
     /// A volume flow injected into a node moves its new pressure by `(k / C) / node_gain`, which is
@@ -199,8 +211,9 @@ impl Walls {
 pub(crate) struct WallState {
     flow: Vec<[f64; BRANCHES]>,
     heat: Vec<[f64; BRANCHES]>,
-    /// Energy lost to the walls so far (J).
-    pub(crate) lost: f64,
+    /// Energy lost to the walls so far (J), and what rounding has kept back from it.
+    lost: f64,
+    owed: f64,
 }
 
 impl WallState {
@@ -209,7 +222,25 @@ impl WallState {
             flow: vec![[0.0; BRANCHES]; params.n],
             heat: vec![[0.0; BRANCHES]; params.nodes()],
             lost: 0.0,
+            owed: 0.0,
         }
+    }
+
+    /// Energy lost to the walls so far (J).
+    pub(crate) fn lost(&self) -> f64 {
+        self.lost + self.owed
+    }
+
+    /// Book one sub-step's loss. Compensated: a long render adds hundreds of thousands of small
+    /// losses to a large total, and plain addition drifted past `1e-10` of it.
+    fn book(&mut self, loss: f64) {
+        let sum = self.lost + loss;
+        self.owed += if self.lost >= loss {
+            (self.lost - sum) + loss
+        } else {
+            (loss - sum) + self.lost
+        };
+        self.lost = sum;
     }
 
     /// The force-free pressure step with the thermal layer: on entry `p_next` is the plain
@@ -226,10 +257,12 @@ impl WallState {
 
     /// Advance the thermal memories to the committed pressure and book the heat lost.
     pub(crate) fn commit_heat(&mut self, w: &Walls, p: &[f64], p_next: &[f64], params: &Params) {
+        let mut lost = 0.0;
         for (l, heat) in self.heat.iter_mut().enumerate() {
             let mean = 0.5 * (p_next[l] + p[l]);
-            self.lost += w.k * params.c[l] * relax(&w.therm, heat, mean);
+            lost += w.k * params.c[l] * relax(&w.therm, heat, mean);
         }
+        self.book(lost);
     }
 
     /// One momentum step with the viscous layer, advancing its memories and booking the loss.
@@ -241,14 +274,16 @@ impl WallState {
         out: &mut [f64],
         params: &Params,
     ) {
+        let mut lost = 0.0;
         for (j, flow) in self.flow.iter_mut().enumerate() {
             let memory: f64 = w.visc.iter().zip(&*flow).map(|(b, &q)| b.gain() * q).sum();
             let push = params.u_pref[j] * (p[j + 1] - p[j]);
             out[j] = ((1.0 - w.half_u) * u_prev[j] - push + w.k * memory) / (1.0 + w.half_u);
             let mean = 0.5 * (out[j] + u_prev[j]);
             let drag = w.steady * mean * mean + relax(&w.visc, flow, mean);
-            self.lost += w.k * params.m[j] * drag;
+            lost += w.k * params.m[j] * drag;
         }
+        self.book(lost);
     }
 
     /// Energy stored in the air column and in the walls' memories (J).

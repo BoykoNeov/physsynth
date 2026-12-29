@@ -102,8 +102,8 @@
 //! constant across frequency here (evaluate a representative value from
 //! [`crate::radiation::monopole_radiation_resistance`] / the analysis crate's
 //! `piston_radiation_resistance` at the fundamental); the frequency- dependent radiation
-//! *reactance* (the end correction, `propto sqrt(omega)`) is a later batch, the same placeholder
-//! philosophy as `sigma`.
+//! *reactance* (the end correction) and the resistance's growth with frequency belong to a real
+//! open pipe, [`End::Unflanged`] ([`crate::open_end`]).
 //!
 //! **Overdamped end node (a cosmetic Nyquist artifact, by design).** At a realistic bell `R << Z0`
 //! the drain `b = 1/(2R)` dwarfs the node compliance `a = C_end/k`, so the update is `p_end^{n+1} ~
@@ -152,6 +152,7 @@
 //! [`Params::new`]) and the zero-seeded accumulation in [`divergence_into`]. The only read-outs
 //! that cannot be bit-identical are the two `np.dot` reductions in [`acoustic_energy`].
 
+use crate::open_end::{EndState, OpenEnd};
 use crate::pyfloat::scalar_pow;
 use crate::sparse::Csr;
 use crate::wall_loss::{WallAir, WallError, WallState, Walls};
@@ -168,25 +169,30 @@ pub enum End {
     /// A passively-lossy bell of resistance `R_bell`: a live half-cell node drained by a rank-1
     /// dashpot, which sheds energy to the far field.
     Radiating,
+    /// A real open pipe, no flange: high notes leave, low ones stay, and the tube acts `0.6127 a`
+    /// longer ([`crate::open_end`]). Set by the radius and the gas alone, so it reads no `R_bell`.
+    Unflanged,
 }
 
 impl End {
-    /// Parse the Python spelling. `None` for anything not in `("closed", "open", "radiating")`.
+    /// Parse an end's name. `None` for anything else.
     pub fn parse(s: &str) -> Option<End> {
         match s {
             "closed" => Some(End::Closed),
             "open" => Some(End::Open),
             "radiating" => Some(End::Radiating),
+            "unflanged" => Some(End::Unflanged),
             _ => None,
         }
     }
 
-    /// The Python spelling, for echoing `.boundary` back.
+    /// The end's name.
     pub fn name(self) -> &'static str {
         match self {
             End::Closed => "closed",
             End::Open => "open",
             End::Radiating => "radiating",
+            End::Unflanged => "unflanged",
         }
     }
 }
@@ -307,6 +313,8 @@ pub struct Params {
     pub z0: f64,
     /// Viscous and thermal wall losses, if asked for ([`Self::with_walls`]).
     pub walls: Option<Walls>,
+    /// The circuit at any [`End::Unflanged`] end; `Some` exactly when there is one.
+    pub open_end: Option<OpenEnd>,
 }
 
 impl Params {
@@ -397,6 +405,9 @@ impl Params {
         // `self.rho0 * self.c0 / area`, left to right.
         let z0 = (rho0 * c0) / area;
 
+        let unflanged = bc_left == End::Unflanged || bc_right == End::Unflanged;
+        let open_end = unflanged.then(|| OpenEnd::new(radius, c0, z0, k));
+
         Ok(Params {
             l,
             fs,
@@ -422,6 +433,7 @@ impl Params {
             a_right,
             z0,
             walls: None,
+            open_end,
         })
     }
 
@@ -461,6 +473,11 @@ impl Params {
     /// Whether the right end is a radiating bell.
     pub fn rad_right(&self) -> bool {
         self.bc_right == End::Radiating
+    }
+
+    /// Whether each end, left then right, is a real open pipe.
+    fn unflanged(&self) -> [bool; 2] {
+        [self.bc_left, self.bc_right].map(|e| e == End::Unflanged)
     }
 
     /// Pressure-node positions — `np.linspace(0.0, L, N + 1)`, reproduced exactly.
@@ -722,6 +739,8 @@ pub struct Bore {
     scratch: Vec<f64>,
     /// The walls' memory; `Some` exactly when [`Params::walls`] is.
     walls: Option<WallState>,
+    /// The air outside each [`End::Unflanged`] end, left then right.
+    outside: [EndState; 2],
 }
 
 impl Bore {
@@ -741,6 +760,7 @@ impl Bore {
             n: 0,
             scratch: vec![0.0; nodes],
             walls,
+            outside: Default::default(),
         }
     }
 
@@ -806,6 +826,7 @@ impl Bore {
             _ => momentum_into(&self.pressure, &self.u_prev, &mut u_next, &self.p),
         }
         self.u = u_next;
+        self.outside = Default::default();
         self.radiated_energy = 0.0;
         self.u_out = 0.0;
         self.u_out_prev = 0.0;
@@ -833,12 +854,13 @@ impl Bore {
         if let Some(f) = source {
             f(&mut p_next);
         }
-        if let Some(u_out) = apply_radiating_ends(
+        let bell = apply_radiating_ends(
             &mut p_next,
             &self.pressure,
             &mut self.radiated_energy,
             &self.p,
-        ) {
+        );
+        if let Some(u_out) = self.drain_open_ends(&mut p_next, bell) {
             self.u_out_prev = self.u_out;
             self.u_out = u_out;
         }
@@ -857,13 +879,44 @@ impl Bore {
         self.n += 1;
     }
 
-    /// Energy stored in the air column (Joules), excluding what has radiated away. With real walls
-    /// this includes what their boundary layers hold and can still give back.
-    pub fn acoustic_energy(&self) -> f64 {
-        if let (Some(w), Some(s)) = (&self.p.walls, &self.walls) {
-            return s.energy(w, &self.pressure, &self.u, &self.p);
+    /// Solve every real open end's node, and add its flow to the `bell`'s.
+    fn drain_open_ends(&mut self, p_next: &mut [f64], bell: Option<f64>) -> Option<f64> {
+        let Some(end) = &self.p.open_end else {
+            return bell;
+        };
+        let mut total = bell.unwrap_or(0.0);
+        let nodes = [(0, self.p.a_left), (self.p.n, self.p.a_right)];
+        for ((i, a), (here, state)) in nodes
+            .into_iter()
+            .zip(self.p.unflanged().into_iter().zip(&mut self.outside))
+        {
+            if here {
+                let (p, u) = state.drain(
+                    end,
+                    p_next[i],
+                    self.pressure[i],
+                    a,
+                    &mut self.radiated_energy,
+                );
+                p_next[i] = p;
+                total += u;
+            }
         }
-        acoustic_energy(&self.pressure, &self.u, &self.u_prev, &self.p)
+        Some(total)
+    }
+
+    /// Energy stored in the air column (Joules), excluding what has radiated away. With real walls
+    /// this includes what their boundary layers hold and can still give back, and with a real open
+    /// end the air that moves with it outside.
+    pub fn acoustic_energy(&self) -> f64 {
+        let inside = match (&self.p.walls, &self.walls) {
+            (Some(w), Some(s)) => s.energy(w, &self.pressure, &self.u, &self.p),
+            _ => acoustic_energy(&self.pressure, &self.u, &self.u_prev, &self.p),
+        };
+        match &self.p.open_end {
+            Some(end) => inside + self.outside.iter().map(|s| s.energy(end)).sum::<f64>(),
+            None => inside,
+        }
     }
 
     /// Total conserved energy `E_bore + radiated_energy` (Joules).
@@ -879,7 +932,7 @@ impl Bore {
     /// Energy lost to the walls since the start (Joules), viscous and thermal together; `0` without
     /// [`Params::with_walls`] (the flat `sigma` books nothing).
     pub fn wall_loss(&self) -> f64 {
-        self.walls.as_ref().map_or(0.0, |s| s.lost)
+        self.walls.as_ref().map_or(0.0, |s| s.lost())
     }
 
     /// Pressure at node `index` — a microphone pickup.
