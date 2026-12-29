@@ -5,7 +5,7 @@ placeholders (`crates/physsynth-core/src/bore.rs`, module header). The consequen
 partial rings for exactly the same time, which no tube does. The human chose this direction on
 2026-12-28.
 
-**Status: slice 1 (the walls, core) done 2026-12-28 (§6). Slice 2 (the open end) next.**
+**Status: DONE 2026-12-29.** The walls (§6), the open end (§7) and the pages (§8).
 
 ---
 
@@ -31,8 +31,8 @@ its own and any finite set of positive terms is too. `8/(jx)` is Poiseuille's st
 dimensionless, so **one table of terms serves every tube, radius and gas**.
 
 **The open end** (slice 2). An unflanged pipe radiates as `(ka)²/4` and holds an extra
-`0.6133a` of air (Levine & Schwinger 1948). A resistor in parallel with an inductor has both
-limits and is passive.
+`0.6127a` of air (Levine & Schwinger 1948; their `0.6133` is a hand integration, a little high). A
+resistor in parallel with an inductor has both limits and is passive — but see §7, it is not enough.
 
 ## 2. The scheme
 
@@ -97,12 +97,15 @@ partials at D3. Attenuation at 1 kHz agrees with the textbook `3e-5 √f / a` to
 ## 4. Order of work
 
 1. **The walls, core** — `wall_loss.rs`, the bore's optional walls, the reed on such a bore.
-2. **The open end, core** — the resistor–inductor bell, against Levine–Schwinger.
+2. **The open end, core** — a passive circuit, against Levine–Schwinger.
 3. **The pages** — with the human's answers to §5.
 
 With no walls asked for, the bore must stay bit-for-bit what it was.
 
 ## 5. Questions for the human, before slice 3
+
+**Answered 2026-12-29:** the control becomes the **width**; real losses are the **default in musical
+mode** and a **switch in the physics controls**.
 
 - Musical mode today sets one ring time, exact at every partial. With real walls the tube's width
   sets the ring times. Should the control become the bore's **width**, or stay a ring time at the
@@ -140,3 +143,77 @@ problem over 28 memories a node, and no fit to a decaying tail.
 off 1%; the node gain missing from the right bell, the left bell and the reed; the kinetic term off by
 0.1%; the heat memory never advanced; the density hard-wired; the memory surviving a fresh start.
 The left bell's was red on the two-belled rig alone, and the reed's on its own balance alone.
+
+## 7. Slice 2 — the open end, core (done 2026-12-29)
+
+`End::Unflanged`; the circuit in `crates/physsynth-core/src/open_end.rs`; the ruler in
+`physsynth_analysis::open_end`, which evaluates Levine & Schwinger's integrals.
+
+**The planned resistor and inductor are too coarse.** Worst relative error of the end's impedance:
+
+| circuit | `ka ≤ 0.5` | `≤ 1` | `≤ 2` | `≤ 3.8` |
+|---|---|---|---|---|
+| resistor ∥ inductor | 1.4e-2 | 6.6e-2 | 0.23 | 0.58 |
+| Bauer's four parts | 2.1e-2 | 6.3e-2 | 0.13 | 0.17 |
+| **Aarts's, five resonant branches** (arXiv 2612.05873, table 1, B) | | | | **1.1e-3** (7.3e-4 to 3.5) |
+
+Taken: the third. Every part is positive, so it is passive whatever its accuracy, and it is
+dimensionless, so one table serves every tube. Each branch is trapezoidal and local to the end node:
+the node's solve stays scalar and `λ ≤ 1` is unchanged. What the coils and capacitors hold is in
+`energy()`; what the resistors take is `radiated_energy()`.
+
+**The ring times are no longer a closed form, but still an exact condition.**
+`wind_tuning::tube_resonance` solves the scheme's own resonance for a complex frequency, for any loss
+but the flat `sigma`, and `RealTube::length_for` finds the length a pitch asks for.
+
+**Bars** (`crates/physsynth-core/tests/open_end.rs`, 10): the books close to 3.2e-14 on eight rigs;
+the simulated end's admittance is the circuit's to 5.3e-14 at real and complex frequencies; a run rings at
+the solved resonance to 1e-6 in pitch and 1e-4 in ring time; the partials are the exact theory's:
+
+| tube | partial | pull | off the theory by | ring time, scheme / theory |
+|---|---|---|---|---|
+| L 0.5, 16 mm (the page's default) | 1 | −43.6 c | 0.09 c | 0.4213 / 0.4199 s |
+| | 2 | −32.3 c | 0.05 c | 0.2370 / 0.2363 s |
+| | 8 | −23.3 c | 0.02 c | 0.0816 / 0.0814 s |
+
+**A wide tube is not a long ring.** Walls lose less in a wide tube, the end loses more, so the high
+partials peak and turn (at D3, ring times of partials 1, 3 and 5):
+
+| width | 1 | 3 | 5 |
+|---|---|---|---|
+| 4 mm | 0.109 s | 0.049 | 0.036 |
+| 16 mm | 0.449 | 0.192 | 0.134 |
+| 30 mm | 0.834 | 0.289 | 0.163 |
+| 40 mm | 1.078 | 0.292 | 0.142 |
+| 80 mm | 1.507 | 0.158 | 0.061 |
+
+**Plants, each red:** `M` as 0.6133; one inductor off; the sound speed hard-wired; a branch's memory
+dropped; the capacitor's step halved; the loss off by 1%; the sign of the held flow; the memories
+surviving a fresh start; the node gain missing at either end; the solver off 1%. The admittance bar
+alone sees the dropped memory, the fresh-start bar alone the last-but-two, and the books alone the
+left end's gain.
+
+## 8. Slice 3 — the pages (done 2026-12-29)
+
+`crates/physsynth-viewer/src/wind.rs`, shared by both pages. Request keys: `losses` (`"real"` or
+`"flat"`, absent = flat; musical mode is always real) and `width_mm` (4–40, default 16, the old fixed
+bore). A flat request answers bit for bit what it always did (the frozen payloads). The tube's
+walls are a third booked channel beside the sound that left. The bore page draws each partial's ring
+time, measured on the render against the solved one; both name the tube's own partials.
+
+**A long render broke the `1e-10` bar.** 1.5 s at N = 256 is 75 million small wall losses. Drift at
+4, 16 and 40 mm: added one by one 4.5e-11, 3.3e-10, 1.8e-10; once a step 1.3e-13, 1.8e-12, 1.4e-14;
+once a step and compensated, as built, 1.2e-13, 9.2e-14, 9.2e-15.
+
+**The harmonic panel must sit on the note.** In the physics controls the reed's panel sat on `c0/4L`,
+which the note a reed plays on a real tube misses by over 80 cents; its window is a few bins wide. On a real tube it now sits on the note read off the render.
+
+**The grid buzz is mostly gone** (`wind-mapping-plan.md` §7): 45 Hz at N 64 reads −36 dB. It is
+still loud on a 40 mm tube blown hard, and the warning stays. Squeaks remain on 4 mm tubes near
+the onset.
+
+**Bars** (`crates/physsynth-viewer/tests/wind_musical.rs`, 16) and browser cases `bore_real`,
+`reed_real`. Plants, each red:
+the width ignored; the found length ignored; the walls missing from the bore's book, and from the
+reed's; the walls' total not compensated; the reed's panel on the tube instead of the note; either
+page naming `c0/4L`; the lossless end radiating; musical mode on the flat tube.

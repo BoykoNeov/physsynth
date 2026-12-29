@@ -53,7 +53,7 @@ const LABELS = {
   strike_velocity: "strike speed v₀", hysteresis: "felt loss λ_h",
   K: "bridge K", detune: "detune (semis)",
   clearance: "rail clearance", rail_frac: "rail span", rail_stiffness: "rail K",
-  bell_ratio_exp: "bell log₁₀(R/Z₀)",
+  bell_ratio_exp: "bell log₁₀(R/Z₀)", width_mm: "tube width",
   bridge_stiffness: "bridge K", sigma_body: "body loss σ_b", distance: "listen dist r",
   n_plate: "plate grid N", sigma_plate: "plate loss σ_p",
   // Deliberately NEUTRAL for radiation_R: radbody's R is the compact-source resistance at one
@@ -92,7 +92,7 @@ const PLAY_LABELS = {
   K: "Bridge coupling", detune: "Detune", bridge_stiffness: "Bridge stiffness",
   sigma_body: "Body damping", sigma_plate: "Plate damping", distance: "Listening distance",
   clearance: "Fret clearance", rail_frac: "Fretboard length", rail_stiffness: "Fret hardness",
-  bell_ratio_exp: "Bell size", gamma: "Blowing pressure", f_reed: "Reed frequency",
+  bell_ratio_exp: "Bell size", width_mm: "Tube width", gamma: "Blowing pressure", f_reed: "Reed frequency",
   q_reed: "Reed resonance", wall_zeta: "Wall hardness", mic_position: "Mic position",
   sharpness: "Rosin (friction sharpness)", tension: "Head tension",
 };
@@ -285,11 +285,11 @@ const MODEL_RANGES = {
   // set by the FFT window, not by physics). animation_window is re-ranged HARD — the shared 0.3 max
   // is a cost hole: at N = 256 even 0.3 s is 52k animation steps on top of the render.
   // Its musical pitch spans the tube's 0.1–2 m at c₀ = 343 (c₀/4L), D3 by default (a B♭ clarinet's
-  // lowest note), and its ring time reaches the 60 s a long tube's bell can hold (wind mapping plan
-  // §3: both the agent's calls).
+  // lowest note). There is no ring time to set: on a real tube the width decides every partial's
+  // (wind loss plan §8, the human's call).
   bore: { N: { min: 32, max: 256, val: 128 }, L: { val: 0.5 },
           f0: { min: 43, max: 857, step: 0.01, fixed: 2, val: 146.83 },
-          t60_low: { min: 0.05, max: 60, step: 0.05, fixed: 2, val: 2 },
+          width_mm: { val: 16 },
           pickup_position: { val: 0.1 },
           bell_ratio_exp: { min: -4, max: 1.4, step: 0.1, fixed: 1, val: -3.5 },
           audio_duration: { min: 0.25, max: 1.5, step: 0.05, fixed: 2, val: 0.5 },
@@ -301,10 +301,10 @@ const MODEL_RANGES = {
   // caps at 1.0 (not the bore's 1.5) because the reed needs no ring-down — it settles in ~0.04 s
   // and the window we want is the settled TAIL.
   // Musical (wind mapping plan §6): the reed plays flat of its tube, so its pitch tops out below
-  // the bore's (a refusal names this reed's reach); D3 and 2 s as on the bore, the agent's calls.
+  // the bore's (a refusal names this reed's reach); D3 as on the bore, the agent's call.
   reed: { N: { min: 32, max: 256, val: 128 }, L: { val: 0.5 },
           f0: { min: 43, max: 800, step: 0.01, fixed: 2, val: 146.83 },
-          t60_low: { min: 0.05, max: 60, step: 0.05, fixed: 2, val: 2 },
+          width_mm: { val: 16 },
           gamma: { min: 0.05, max: 1.0, step: 0.01, fixed: 2, val: 0.51 },
           f_reed: { min: 1000, max: 3500, step: 50, fixed: 0, val: 2500, unit: "Hz" },
           q_reed: { min: 1, max: 12, step: 0.5, fixed: 1, val: 4 },
@@ -601,9 +601,9 @@ const DOMAIN_OPTS = {
   // Radiating is the default: a σ = 0 closed-open tube with no bell rings forever at constant
   // amplitude, a sustained buzz that never decays (loss-default-ON, the bow's and jawari's rule).
   // The ideal open end is kept as the lossless contrast — a perfect mirror, nothing radiates.
-  reed: [["radiating", "Radiating bell — sound leaves"],
+  reed: [["radiating", "Open to the room — sound leaves"],
          ["open", "Ideal open end (lossless)"]],
-  bore: [["radiating", "Radiating bell — sound leaves"],
+  bore: [["radiating", "Open to the room — sound leaves"],
          ["open", "Ideal open end (r = −1)"]],
   // The room's walls. Rigid leads because it is the conservative case and this batch's headline is
   // a conservation claim. "open" is NOT the lossy one it looks like: Z = 0 is pressure-release, it
@@ -667,14 +667,12 @@ const CONTROL_OPTS = {
                 ["musical", "Musical — the played pitch, ring time"]],
   platebody: [["physical", "Physics — T, ρ, λ"],
               ["musical", "Musical — the played pitch, ring time"]],
-  // The bore (wind mapping plan §2): at λ = 1 the pitch sets the length and the ring time the
-  // bell, both exact at every partial. The open end loses nothing, so it takes the pitch alone.
-  bore: [["physical", "Physics — L, bell R/Z₀"],
-         ["musical", "Musical — pitch, ring time (exact at every partial)"]],
-  // The reed (plan §6): the pitch is the note the reed PLAYS — the tube is searched until it lands
-  // there — and the bell is the tube's ring time, as on the bore.
-  reed: [["physical", "Physics — L, bell R/Z₀"],
-         ["musical", "Musical — the played pitch, the tube's ring time"]],
+  // The wind pages (wind loss plan §8): a pitch and a width on a tube with real losses. On the
+  // reed's the pitch is the note the reed PLAYS — the tube is searched until it lands there.
+  bore: [["physical", "Physics — L, losses"],
+         ["musical", "Musical — pitch, tube width"]],
+  reed: [["physical", "Physics — L, losses"],
+         ["musical", "Musical — the played pitch, tube width"]],
 };
 
 // The strings whose musical controls are a pitch and ONE ring time (string mapping plan §13).
@@ -716,6 +714,14 @@ function populateControls(model) {
   const prev = controlsSel.value;
   controlsSel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join("");
   if (opts.some(([v]) => v === prev)) controlsSel.value = prev;
+}
+
+// Whether the wind page's tube has real losses: always with the musical controls (the human's call),
+// by the switch with the physics ones.
+function realTube() {
+  const m = modelSel.value;
+  return (m === "bore" || m === "reed")
+    && (musicalOn(m) || $("wind-losses").value === "real");
 }
 
 // Show or hide one slider's row by its parameter name.
@@ -979,9 +985,13 @@ function updateVisibility() {
   // the two regimes that detune, the sweep option on the radiating page. Set on every pass, so a
   // ring time switched off here never stays hidden on the next musical page.
   const coupledMusical = COUPLED_MODELS.includes(m) && musical;
-  // The wind pages' ideal open end loses nothing, so it takes no ring time (wind mapping plan §3).
-  const losslessTube = (m === "bore" || m === "reed") && musical && domainSel.value === "open";
-  showParam("t60_low", (!coupledMusical || $("coupled-ring").checked) && !losslessTube);
+  // The wind pages (wind loss plan §8): a real tube takes its width, which sets every ring time; the
+  // flat one takes the bell's R/Z₀, when it has a bell.
+  const wind = m === "bore" || m === "reed";
+  showParam("t60_low", (!coupledMusical || $("coupled-ring").checked) && !wind);
+  showParam("width_mm", realTube());
+  if (wind) showParam("bell_ratio_exp", !realTube() && domainSel.value === "radiating");
+  $("wind-losses-field").hidden = !wind || musical;
   $("coupled-detune-field").hidden = !(coupledMusical && m === "sympathetic"
                                        && domainSel.value !== "normal");
   $("coupled-sweep-field").hidden = !(coupledMusical && m === "radbody");
@@ -1165,9 +1175,10 @@ function updateLambdaHint() {
     // λ is PINNED at 1 here and has no slider, so the hint reports the derived sample rate instead
     // — which is the number that actually bites: fs = c₀N/L, so N buys the sample rate as well as
     // the grid and cost per second of audio goes as N².
-    // Musical: the L slider is hidden and the pitch sets the tube, L = c₀/4f₀ (plan §2).
+    // Musical: the L slider is hidden and the pitch sets the tube, a little under c₀/4f₀.
     const N = param("N"), L = musicalOn(m) ? 343 / (4 * param("f0")) : param("L");
-    hint.textContent = `λ = 1 (pinned, dispersionless) → fs = c₀N/L = ${fmt(343 * N / L)} Hz. N `
+    hint.textContent = `λ = 1 (pinned, dispersionless) → fs = c₀N/L ${musicalOn(m) ? "≈" : "="} `
+      + `${fmt(343 * N / L)} Hz. N `
       + `buys the SAMPLE RATE too, so cost per second of audio ~ N². One transit = L/c₀ = `
       + `${(1e3 * L / 343).toFixed(2)} ms, four times shorter than the period of f₁.`;
     hint.style.color = "var(--muted)";
@@ -1520,14 +1531,20 @@ function updateLambdaHint() {
   if (boreHint) {
     if (m !== "bore" && m !== "reed") {
       boreHint.textContent = "";
+    } else if (realTube()) {
+      const a = param("width_mm") / 2000;
+      boreHint.textContent = `Real losses: air rubs on the walls and loses heat to them, high notes `
+        + `fastest`
+        + (domainSel.value === "open"
+          ? ". The ideal open end is a perfect mirror, so only the walls take sound."
+          : `, and the open end lets high notes out. It also makes the tube act `
+            + `${(612.7 * a).toFixed(1)} mm longer.`)
+        + ` A wider tube rings longer in its low partials. The model holds up to `
+        + `${(3.83 * 343 / (2 * Math.PI * a) / 1000).toFixed(0)} kHz at this width.`;
+      boreHint.style.color = "var(--muted)";
     } else if (domainSel.value === "open") {
       boreHint.textContent = "ideal open end: pressure-release, r = −1. A perfect mirror — nothing "
         + "radiates, so the tube rings forever and the bell panel has nothing to score.";
-      boreHint.style.color = "var(--muted)";
-    } else if (musicalOn(m)) {
-      // The bell slider is hidden: the ring time sets R/Z₀, which the musical read-out reports.
-      boreHint.textContent = "the ring time sets the bell here; its R/Z₀ is in the musical "
-        + "read-out above.";
       boreHint.style.color = "var(--muted)";
     } else {
       const ratio = Math.pow(10, param("bell_ratio_exp"));
@@ -1762,7 +1779,7 @@ if (domainSel) domainSel.addEventListener("change", () => {
   scheduleAuto();
 });
 // The control set and the plate's and the drum's selects re-gate the panel and re-render.
-for (const sel of [controlsSel, $("plate-material"), $("plate-set-by"), $("plate-grain"),
+for (const sel of [controlsSel, $("wind-losses"), $("plate-material"), $("plate-set-by"), $("plate-grain"),
                    $("drum-head"), $("drum-set-by"), $("drumroom-walls"), $("string-material"),
                    $("coupled-ring"), $("coupled-split"), $("coupled-detune"), $("coupled-sweep")]) {
   if (sel) sel.addEventListener("change", () => {
@@ -1827,6 +1844,7 @@ function gatherParams() {
   // The wind pages' control set (wind mapping plan §1): their domain select is the far end.
   if ((modelSel.value === "bore" || modelSel.value === "reed") && controlsSel) {
     p.controls = controlsSel.value;
+    p.losses = realTube() ? "real" : "flat";
   }
   for (const k in sliders) p[k] = +sliders[k].value * (scaleOf[k] || 1);
   if (nonlinearChk) p.nonlinear = nonlinearChk.checked;
@@ -1958,23 +1976,12 @@ function showTuning(data) {
   const t = data.tuning;
   if (!t) { hint.textContent = ""; return; }
   const g = (x) => Number(x).toPrecision(4);
-  // The bore (wind mapping plan §2): the length and the bell the targets mapped to, exact at every
-  // partial at λ = 1; the open end takes the pitch alone.
-  if (t.kind === "bore") {
-    const bell = t.r_ratio === null ? "no bell"
-      : `bell R/Z₀ = ${Number(t.r_ratio).toExponential(3)}`;
-    const series = t.partials.slice(0, 3).map((q) => `${g(q.f)} Hz`).join(", ");
-    hint.textContent = `→ L = ${g(t.L)} m, ${bell}; fs = ${fmt(data.fs_sim)} Hz follows the pitch `
-      + `so that λ = 1. Sounds ${series}, … ${t.warn ? "⚠ " : ""}${t.message}`;
-    hint.style.color = t.warn ? "var(--accent-2)" : "var(--muted)";
-    return;
-  }
-  // The reed (wind mapping plan §6): the tube the search found, and how far the reed pulls.
-  if (t.kind === "reed") {
-    const bell = t.r_ratio === null ? "no bell"
-      : `bell R/Z₀ = ${Number(t.r_ratio).toExponential(3)}`;
-    hint.textContent = `→ L = ${g(t.L)} m, ${bell}; found in ${t.runs} runs. `
-      + `${t.warn ? "⚠ " : ""}${t.message}`;
+  // The wind pages (wind loss plan §8): the tube the pitch asked for, and each partial's ring time.
+  if (t.kind === "bore" || t.kind === "reed") {
+    const rings = t.partials.slice(0, 4).map((q) => `${Number(q.f).toFixed(1)} Hz ${g(q.t60)} s`);
+    hint.textContent = `→ L = ${g(t.L)} m, ${g(t.width_mm)} mm wide`
+      + `${t.kind === "reed" ? `; found in ${t.runs} runs` : ""}. The tube's partials and how long `
+      + `each rings: ${rings.join(", ")}. ${t.warn ? "⚠ " : ""}${t.message}`;
     hint.style.color = t.warn ? "var(--accent-2)" : "var(--muted)";
     return;
   }
@@ -2980,6 +2987,8 @@ function wrapText(g, text, x, y, w, lh) {
 // claim, so drawString would not merely look wrong — it would draw the batch's own physics
 // backwards. The polyline/margin/scale arithmetic they share is ~8 lines; duplicating it is far
 // clearer than parameterizing drawString with five flags.
+const END_WORDS = { unflanged: "real open end" };
+
 function drawBore(idx) {
   const g = stringCv.getContext("2d");
   const W = stringCv.logicalWidth, H = stringCv.logicalHeight;
@@ -2994,7 +3003,7 @@ function drawBore(idx) {
   // mouth, so an end that radiates needs room beyond the tube or the one element that shows energy
   // leaving is clipped by the canvas. Walls likewise sit well inside the panel: pressure is scaled
   // to fill the bore, not the whole canvas.
-  const room = (kind) => (kind === "radiating" ? 76 : kind === "reed" ? 46 : 34);
+  const room = (kind) => (kind === "radiating" || kind === "unflanged" ? 76 : kind === "reed" ? 46 : 34);
   const mL = room(boreEnds[0]), mR = room(boreEnds[1]);
   const wall = Math.round(H * (isReed ? 0.26 : 0.32));
   const sx = (W - mL - mR) / (width - 1);
@@ -3055,7 +3064,7 @@ function drawBore(idx) {
   drawBoreEnd(g, boreEnds[1], xR, midY, wall, +1, glow);
 
   g.fillStyle = "#8b98a8"; g.font = "11px system-ui, sans-serif";
-  g.fillText(`p(x) — pressure along the tube (${boreEnds[0]} → ${boreEnds[1]})`, mL, 14);
+  g.fillText(`p(x) — pressure along the tube (${boreEnds[0]} → ${END_WORDS[boreEnds[1]] || boreEnds[1]})`, mL, 14);
   if (isReed) {
     // The travelling pressure STEP is this batch's best picture and it is easy to miss, so the
     // panel names it. It is the acoustic dual of the bow's Helmholtz corner: a near-square kink
@@ -3188,13 +3197,19 @@ function drawBoreEnd(g, kind, x, midY, wall, dir, glow) {
     g.setLineDash([]);
     return;
   }
-  // Radiating bell: a flared mouth plus an outward glow whose brightness tracks the BOOKED
+  // A radiating end: a bell's flared mouth, or a real open pipe's plain edge, plus an outward glow whose brightness tracks the BOOKED
   // radiated power — the field-side dual of the energy panel's radiated curve, so energy leaving
   // is SEEN leaving. At the matched R = Z₀ the pulse reaches the mouth and simply vanishes: the
   // anechoic null, visible.
-  const flare = 16 * dir;
+  const flare = kind === "unflanged" ? 0 : 16 * dir;
   g.strokeStyle = "#7fd4a0"; g.lineWidth = 2.5;
-  for (const s of [-1, 1]) {
+  if (kind === "unflanged") {
+    g.lineWidth = 4;
+    for (const s of [-1, 1]) {
+      g.beginPath(); g.moveTo(x - 7 * dir, midY + s * wall); g.lineTo(x, midY + s * wall); g.stroke();
+    }
+  }
+  for (const s of flare ? [-1, 1] : []) {
     g.beginPath();
     g.moveTo(x, midY + s * wall);
     g.quadraticCurveTo(x + flare * 0.6, midY + s * wall, x + flare, midY + s * (wall + 12));
@@ -3714,10 +3729,13 @@ function drawBalance() {
       ? `\nwhere the breath goes — jet ${(100 * bud.jet_frac).toFixed(1)}%  ·  ` +
         `lip damping ${(100 * bud.damping_frac).toFixed(1)}%  ·  ` +
         `radiated ${(100 * bud.radiated_frac).toFixed(1)}%  ·  ` +
+        (bud.wall_frac === undefined ? ""
+          : `tube walls ${(100 * bud.wall_frac).toFixed(1)}%  ·  `) +
         `stored ${(100 * bud.stored_frac).toFixed(1)}%`
       : "";
     out.textContent =
-      `MEASURED balance · ΔE == mouth work − jet − lip damping · residual ` +
+      `MEASURED balance · ΔE == mouth work − jet − lip damping` +
+      `${b.channels && b.channels.walls ? " − walls" : ""} · residual ` +
       `${mb.residual.toExponential(2)}\n` +
       `tol ${mb.tol.toExponential(0)}  →  ${ok ? "PASS ✓" : "FAIL ✗"}  ·  ` +
       `drop the measured loss and it is ${mb.naive_residual.toExponential(2)} ` +
@@ -3793,12 +3811,14 @@ function drawEnergy() {
   if (e.split) {
     curve(e.split.acoustic, "#4cc2ff", 1.5);
     curve(e.split.radiated, "#7fd4a0", 1.5);
+    if (e.split.walls) curve(e.split.walls, "#ff9f6b", 1.5);
   }
   curve(v, "#5ad17a", 2);
   g.fillStyle = "#8b98a8"; g.font = "10px ui-monospace, monospace";
   g.fillText("E", 6, 16); g.fillText(`${tmax.toFixed(2)} s`, W - 48, H - 8);
   if (e.split) {
-    [["total", "#5ad17a"], ["acoustic", "#4cc2ff"], ["radiated", "#7fd4a0"]]
+    [["total", "#5ad17a"], ["acoustic", "#4cc2ff"], ["radiated", "#7fd4a0"],
+     ...(e.split.walls ? [["walls", "#ff9f6b"]] : [])]
       .forEach(([label, colour], i) => {
         g.fillStyle = colour;
         g.fillRect(pad + 6 + i * 66, 14, 8, 3);
@@ -3837,7 +3857,7 @@ function drawEnergy() {
     const through = (sp && sp.kind === "whirl" && sp.seeded && sp.growth > 2)
       ? `  ·  THROUGH a ${sp.growth.toFixed(0)}× |w| blow-up` : "";
     out.textContent =
-      `lossless · drift max|Eⁿ−E⁰|/E⁰ = ${e.lossless.drift.toExponential(2)}${convNote}${through}\n` +
+      `${e.split && e.split.walls ? "every loss booked" : "lossless"} · drift max|Eⁿ−E⁰|/E⁰ = ${e.lossless.drift.toExponential(2)}${convNote}${through}\n` +
       `tol ${e.lossless.tol.toExponential(0)}  →  ${ok ? "PASS ✓" : "FAIL ✗"}`;
   } else {
     const mono = e.lossy.monotone;
@@ -4560,6 +4580,12 @@ function drawDiagnostics() {
   // table-stakes here (the boundary condition guarantees them), so the panel spends itself on the
   // reflection oracle instead and reports the partials as text.
   if (spec && spec.kind === "bore") {
+    if (payload.meta.ring) {
+      partialsTitle.firstChild.textContent = "Ring times ";
+      partialsSub.textContent = "each partial, measured vs the tube's own resonance";
+      drawTubeRing();
+      return;
+    }
     partialsTitle.firstChild.textContent = "Bell reflection ";
     partialsSub.textContent = "measured vs r = (R−Z₀)/(R+Z₀)";
     drawBoreOracle();
@@ -6017,6 +6043,40 @@ function drawFretSignature() {
 // into two halves and bounces once. Log axis because the interesting range is five decades wide and
 // the two landmarks — a physical clarinet at 3e-4 and the anechoic match at 1 — are 3.5 decades
 // apart; on a linear axis every real bell would pile onto the left edge.
+// The real tube's claim: how long each partial rings, measured on this render against the scheme's
+// own resonance condition. Falling to the right is the point — on the flat tube the row is level.
+function drawTubeRing() {
+  const g = partialsCv.getContext("2d");
+  const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 42, padB = 18, top = 12;
+  g.clearRect(0, 0, W, H);
+  const m = payload.meta, rows = m.ring.partials, out = $("partials-readout");
+  if (!rows.length) { out.textContent = "this tube does not ring"; return; }
+  const plotW = W - padL - 10, plotH = H - padB - top;
+  g.strokeStyle = "#2a3340"; g.lineWidth = 1; g.strokeRect(padL, top, plotW, plotH);
+  const tMax = 1.12 * Math.max(...rows.map((q) => Math.max(q.t60, q.measured_t60 || 0)));
+  const fMax = 1.08 * rows[rows.length - 1].f;
+  const px = (f) => padL + (f / fMax) * plotW, py = (t) => top + plotH - (t / tMax) * plotH;
+  g.font = "10px ui-monospace, monospace"; g.fillStyle = "#8b98a8";
+  g.fillText(`${tMax.toFixed(2)}`, 6, top + 8); g.fillText("0 s", 6, top + plotH);
+  g.strokeStyle = "#7fd4a0"; g.lineWidth = 2; g.beginPath();
+  rows.forEach((q, i) => (i ? g.lineTo(px(q.f), py(q.t60)) : g.moveTo(px(q.f), py(q.t60))));
+  g.stroke();
+  for (const q of rows) {
+    g.fillStyle = "#8b98a8"; g.fillText(`${Math.round(q.f)}`, px(q.f) - 10, H - 5);
+    if (q.measured_t60 === null) continue;
+    g.fillStyle = "#ffcf5c";
+    g.beginPath(); g.arc(px(q.f), py(q.measured_t60), 4, 0, 7); g.fill();
+  }
+  g.fillStyle = "#7fd4a0"; g.fillText("resonance", W - 150, top + 14);
+  g.fillStyle = "#ffcf5c"; g.fillText("measured", W - 72, top + 14);
+  const lines = rows.map((q) => `${q.f.toFixed(1)} Hz rings ${q.t60.toFixed(3)} s`
+    + (q.measured_t60 === null ? "" : ` (measured ${q.measured_t60.toFixed(3)})`)
+    + `, ${Math.abs(q.cents).toFixed(1)} cents ${q.cents < 0 ? "flat" : "sharp"} of the ideal tube`);
+  out.textContent = `${m.ring.width_mm.toFixed(1)} mm tube, time to fall 60 dB:\n${lines.join("\n")}\n`
+    + `over this render the walls took ${(100 * m.wall_frac).toFixed(1)}% of the sound and `
+    + `${(100 * m.radiated_frac).toFixed(1)}% left the end`;
+}
+
 function drawBoreOracle() {
   const g = partialsCv.getContext("2d");
   const W = partialsCv.logicalWidth, H = partialsCv.logicalHeight, padL = 38, padB = 18, top = 12;
@@ -6774,7 +6834,7 @@ function applyUrlParams(q) {
   if (c && controlsSel && [...controlsSel.options].some((o) => o.value === c)) controlsSel.value = c;
   for (const [key, id] of [["material", "plate-material"], ["set_by", setBySelId()],
                            ["grain", "plate-grain"], ["head", "drum-head"],
-                           ["walls", "drumroom-walls"], ["string_material", "string-material"],
+                           ["losses", "wind-losses"], ["walls", "drumroom-walls"], ["string_material", "string-material"],
                            ["split", "coupled-split"], ["detune_tuning", "coupled-detune"],
                            ["sweep_grid", "coupled-sweep"]]) {
     const v = q.get(key), sel = $(id);
@@ -6804,7 +6864,7 @@ function applyUrlSliders(q) {
     if (key === "model" || key === "domain" || key === "view") return;
     // The plate's selects, set by applyUrlParams; a value no option carries is reported, not
     // swallowed (the rule above, for a select).
-    const selId = { controls: "controls", material: "plate-material", set_by: setBySelId(),
+    const selId = { controls: "controls", losses: "wind-losses", material: "plate-material", set_by: setBySelId(),
                     grain: "plate-grain", head: "drum-head", walls: "drumroom-walls",
                     string_material: "string-material", split: "coupled-split",
                     detune_tuning: "coupled-detune", sweep_grid: "coupled-sweep" }[key];
@@ -6839,7 +6899,7 @@ function applyUrlSliders(q) {
 }
 
 // The page's other controls and what index.html opens them at, by request key.
-const SELECTS = [["material", "plate-material"], ["grain", "plate-grain"], ["head", "drum-head"],
+const SELECTS = [["losses", "wind-losses"], ["material", "plate-material"], ["grain", "plate-grain"], ["head", "drum-head"],
                  ["walls", "drumroom-walls"], ["string_material", "string-material"],
                  ["split", "coupled-split"], ["detune_tuning", "coupled-detune"],
                  ["sweep_grid", "coupled-sweep"]];

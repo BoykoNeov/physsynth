@@ -8,6 +8,11 @@ ratio `R/Z0`. This plan covers both.
 
 **Status: DONE 2026-10-20.** Slice 1 (the bore, §5) and slice 2 (the reed, §6) both built.
 
+**Superseded in part, 2026-12-29** (`wind-loss-plan.md` §8, the human's call): musical mode now runs on
+a tube with real losses. The ring-time control and everything here about solving a bell for it (§3,
+§5, §6) gave way to the tube's **width**; the pitch search is unchanged. The √ω wall loss declined in
+§7 is what was built, and with it the grid buzz is rare.
+
 ---
 
 ## 1. The pages

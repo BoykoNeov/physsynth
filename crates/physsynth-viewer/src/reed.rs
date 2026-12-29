@@ -20,8 +20,7 @@ use physsynth_core::fmt::{py_exp, py_float};
 use physsynth_core::pyfloat::scalar_pow;
 use physsynth_core::reed::{self as reed, ReedBore};
 use physsynth_core::wind_tuning::{
-    bell_ratio, bore_t60, read_played_note, tune_reed_length, Heard, ReedSearch, ReedTuning,
-    ReedTuningError,
+    read_played_note, tune_reed_length, Heard, RealTube, ReedSearch, ReedTuning, ReedTuningError,
 };
 use serde_json::{json, Map, Value};
 
@@ -31,7 +30,7 @@ use crate::py::{
     round_nd,
 };
 use crate::string::{construction, int_at_least_one, FRAMES_PER_PERIOD, MAX_FRAMES, SPEED_MAX};
-use crate::{fnum, resample_normalize, Refusal, AUDIO_FS};
+use crate::{fnum, resample_normalize, wind, Refusal, AUDIO_FS};
 
 /// Air density (kg/m³) — `physsynth.core.bore.RHO0_AIR`.
 pub const RHO0_AIR: f64 = 1.2041;
@@ -75,14 +74,10 @@ pub const REED_PITCH_FREEDS: [f64; 2] = [2000.0, 3000.0];
 
 /// The musical pitch's default: D3, as on the bore — the agent's call (wind mapping plan §3).
 pub const REED_F0_DEFAULT: f64 = 146.83;
-/// The musical ring time's default (s), as on the bore — the agent's call (wind mapping plan §6:
-/// the onset barely moves with it, γ 0.34–0.43 over 0.05–40 s).
-pub const REED_T60_DEFAULT: f64 = 2.0;
 
 /// What the musical controls found (wind mapping plan §6).
 pub struct Musical {
     pub f0: f64,
-    pub t60: Option<f64>,
     pub tuning: ReedTuning,
 }
 
@@ -101,12 +96,46 @@ pub struct Info {
     pub h0: f64,
     pub ratio: f64,
     pub radiating: bool,
-    pub r_bell: f64,
+    pub far_end: FarEnd,
     pub musical: Option<Musical>,
 }
 
+impl Info {
+    /// The real tube, when the page runs on one.
+    fn real(&self) -> Option<&RealTube> {
+        match &self.far_end {
+            FarEnd::Real(tube) => Some(tube),
+            FarEnd::Flat(..) => None,
+        }
+    }
+
+    /// Whether the far end is a bell with an `R/Z0`.
+    fn bell(&self) -> bool {
+        self.radiating && self.real().is_none()
+    }
+}
+
+/// What the tube loses, and where: the flat tube's end, or a real tube.
+#[derive(Clone, Copy)]
+pub enum FarEnd {
+    /// No wall loss; the ideal open end, or a bell of this resistance.
+    Flat(End, f64),
+    /// Real walls, and a real end unless it is the ideal one.
+    Real(RealTube),
+}
+
 /// A `Bore` with the reference's defaults for `rho0` and `c0`.
-fn make_bore(l: f64, fs: f64, n: usize, right: End, r_bell: f64) -> Result<Bore, Refusal> {
+fn make_bore(l: f64, fs: f64, n: usize, far_end: FarEnd) -> Result<Bore, Refusal> {
+    let (right, r_bell) = match far_end {
+        FarEnd::Flat(right, r_bell) => (right, r_bell),
+        FarEnd::Real(tube) => {
+            // The same tube on the caller's grid: the sweeps run on their own.
+            let p = RealTube { n, ..tube }
+                .at(l)
+                .map_err(|e| Refusal::Param(e.to_string()))?;
+            return Ok(Bore::new(p));
+        }
+    };
     let p = bore::Params::new(
         l,
         fs,
@@ -162,19 +191,18 @@ fn pf(x: f64) -> String {
     py_float(x)
 }
 
-/// The page's reed on a tube of length `l` with the bell at `r_bell`, run for `steps` steps: its
+/// The page's reed on a tube of length `l`, run for `steps` steps: its
 /// mouthpiece pressure, sample rate and closing pressure. What the musical search plays, and
 /// the render is the same rig run the same way.
 fn mouthpiece_run(
     l: f64,
     n: usize,
-    right: End,
-    r_bell: f64,
+    far_end: FarEnd,
     reed: (f64, f64, f64),
     steps: usize,
 ) -> Result<(Vec<f64>, f64, f64), Refusal> {
     let fs = C0_AIR / (REED_LAMBDA * (l / n as f64));
-    let mut rb = reed_at_gamma(make_bore(l, fs, n, right, r_bell)?, reed.0, reed.1, reed.2)?;
+    let mut rb = reed_at_gamma(make_bore(l, fs, n, far_end)?, reed.0, reed.1, reed.2)?;
     let mut sig = Vec::with_capacity(steps);
     for _ in 0..steps {
         rb.step().map_err(|e| Refusal::Internal(format!("{e:?}")))?;
@@ -184,31 +212,16 @@ fn mouthpiece_run(
 }
 
 /// The musical controls (wind mapping plan §3, §6): the tube length at which the reed PLAYS `f0`,
-/// searched on runs of the render's own rig and length, the bell rebuilt from each trial length.
+/// searched on runs of the render's own rig and length.
 /// Every way the search can fail is refused in the terms of what to change.
 fn musical_tube(
     p: &Value,
     n: usize,
-    radiating: bool,
+    far_end: FarEnd,
     reed: (f64, f64, f64),
     audio_dur: f64,
 ) -> Result<Musical, Refusal> {
     let f0 = fnum(p, "f0", REED_F0_DEFAULT)?;
-    let t60 = if radiating {
-        Some(fnum(p, "t60_low", REED_T60_DEFAULT)?)
-    } else {
-        None
-    };
-    if let Some(t) = t60 {
-        if !(t > 0.0 && t.is_finite()) {
-            return Err(Refusal::Param(format!(
-                "t60_low must be positive and finite, got {}.",
-                pf(t)
-            )));
-        }
-    }
-    let right = if radiating { End::Radiating } else { End::Open };
-    let z0 = RHO0_AIR * C0_AIR / (PI * REED_RADIUS * REED_RADIUS);
     // fs = c0 N / L, and the reed plays flat of its tube's c0 / 4L: a pitch whose own tube is
     // already over the budget cannot fit.
     if f0 > 0.0 && 4.0 * n as f64 * f0 * audio_dur > REED_WORK_MAX as f64 {
@@ -234,8 +247,7 @@ fn musical_tube(
             )));
             return Err("budget".into());
         }
-        let r_bell = t60.map_or(0.0, |t| bell_ratio(l, t, C0_AIR) * z0);
-        match mouthpiece_run(l, n, right, r_bell, reed, steps as usize) {
+        match mouthpiece_run(l, n, far_end, reed, steps as usize) {
             Ok((sig, fs, pc)) => Ok(read_played_note(
                 &sig,
                 fs,
@@ -257,7 +269,7 @@ fn musical_tube(
             .unwrap_or_else(|| Refusal::Internal("the reed's run failed".into())),
         e => Refusal::Param(reed_refusal(&e, f0, n, audio_dur)),
     })?;
-    Ok(Musical { f0, t60, tuning })
+    Ok(Musical { f0, tuning })
 }
 
 /// A failed search, in the terms of what to change (wind mapping plan §6).
@@ -369,37 +381,40 @@ fn grid_buzz(tail: &[f64], fs: f64, played: f64) -> (f64, f64) {
 
 /// The musical read-out (wind mapping plan §6): the tube the search found, the note it plays and
 /// how far the reed pulls it.
-fn tuning_block(m: &Musical, ratio: Option<f64>, audio_dur: f64) -> Value {
+fn tuning_block(m: &Musical, tube: &RealTube, audio_dur: f64) -> Result<Value, Refusal> {
     let t = &m.tuning;
-    let pull = 1200.0 * (t.played / t.tube_note).log2();
+    // The tube's own note with its losses, not `c0 / 4L`: the rest is the reed's doing.
+    let own = wind::partial(tube, t.l, 1)?.map_or(t.tube_note, |(f, _)| f);
+    let pull = 1200.0 * (t.played / own).log2();
     let short = audio_dur < 0.5;
     let message = format!(
-        "the reed plays {:.2} Hz on a {:.4} m tube whose own note is {:.2} Hz — pulled {:.1} \
-         cents flat. Read to 0.1 cents on the render's last 40 %; a Fourier reading agrees \
+        "The reed plays {:.2} Hz on a {:.4} m tube whose own note is {:.2} Hz — pulled {:.1} \
+         cents {}. Read to 0.1 cents on the render's last 40 %; a Fourier reading agrees \
          within a cent at ordinary settings{}",
         t.played,
         t.l,
-        t.tube_note,
-        -pull,
+        own,
+        pull.abs(),
+        if pull > 0.0 { "sharp" } else { "flat" },
         if short {
             ", but a render under 0.5 s catches the note still settling: a few cents."
         } else {
             ", a few cents at the extremes (full breath, the onset, very low notes)."
         }
     );
-    json!({
+    Ok(json!({
         "kind": "reed",
         "f0": num(m.f0),
-        "t60": m.t60.map_or(Value::Null, num),
+        "width_mm": num(2e3 * tube.radius),
         "L": num(t.l),
-        "r_ratio": ratio.map_or(Value::Null, num),
+        "partials": wind::partials_json(tube, t.l, 5)?,
         "played": num(t.played),
-        "tube_note": num(t.tube_note),
+        "tube_note": num(own),
         "pull_cents": num(pull),
         "runs": int(t.runs as i64),
         "warn": short,
         "message": message,
-    })
+    }))
 }
 
 /// `_build_reed`.
@@ -456,28 +471,16 @@ fn build(p: &Value, audio_dur: f64) -> Result<(ReedBore, Info), Refusal> {
         )));
     }
     let radiating = domain == "radiating";
-    let mut ratio = scalar_pow(10.0, ratio_exp);
+    let ratio = scalar_pow(10.0, ratio_exp);
+    let real = wind::real_tube(p, radiating, n as usize)?;
     let mut musical = None;
-    if crate::bore::is_musical(p) {
-        let m = musical_tube(p, n as usize, radiating, (gamma, f_reed, q_reed), audio_dur)?;
+    if let (true, Some(tube)) = (crate::bore::is_musical(p), real) {
+        let reed = (gamma, f_reed, q_reed);
+        let m = musical_tube(p, n as usize, FarEnd::Real(tube), reed, audio_dur)?;
         l = m.tuning.l;
-        if let Some(t) = m.t60 {
-            // The bell from the SOLVED length (plan §6), not from c0 / 4 f0.
-            ratio = bell_ratio(l, t, C0_AIR);
-            if ratio < BORE_R_RATIO_MIN {
-                return Err(Refusal::Param(format!(
-                    "a ring time of {} s is longer than the bell can hold on the {:.3} m tube \
-                     this pitch needs: the longest is {} s (the bell's R/Z0 floor, {}).",
-                    pf(t),
-                    l,
-                    round_nd(bore_t60(l, BORE_R_RATIO_MIN, C0_AIR), 2),
-                    pf(BORE_R_RATIO_MIN)
-                )));
-            }
-        }
         musical = Some(m);
     }
-    if !(BORE_R_RATIO_MIN..=BORE_R_RATIO_MAX).contains(&ratio) {
+    if real.is_none() && !(BORE_R_RATIO_MIN..=BORE_R_RATIO_MAX).contains(&ratio) {
         return Err(Refusal::Param(format!(
             "the bell's R/Z0 must be in [{}, {}], got {}.",
             pf(BORE_R_RATIO_MIN),
@@ -487,11 +490,16 @@ fn build(p: &Value, audio_dur: f64) -> Result<(ReedBore, Info), Refusal> {
     }
 
     let n = n as usize;
-    let z0 = RHO0_AIR * C0_AIR / (PI * REED_RADIUS * REED_RADIUS);
+    let radius = real.map_or(REED_RADIUS, |t| t.radius);
+    let z0 = RHO0_AIR * C0_AIR / (PI * radius * radius);
     let fs = C0_AIR / (REED_LAMBDA * (l / n as f64));
-    let right = if radiating { End::Radiating } else { End::Open };
-    let bore = make_bore(l, fs, n, right, if radiating { ratio * z0 } else { 0.0 })?;
-    let (lam, r_bell) = (bore.params().lam, bore.params().r_bell);
+    let far_end = match real {
+        Some(tube) => FarEnd::Real(tube),
+        None if radiating => FarEnd::Flat(End::Radiating, ratio * z0),
+        None => FarEnd::Flat(End::Open, 0.0),
+    };
+    let bore = make_bore(l, fs, n, far_end)?;
+    let lam = bore.params().lam;
     let rb = reed_at_gamma(bore, gamma, f_reed, q_reed)?;
     let info = Info {
         l,
@@ -507,7 +515,7 @@ fn build(p: &Value, audio_dur: f64) -> Result<(ReedBore, Info), Refusal> {
         h0: rb.params().h0,
         ratio,
         radiating,
-        r_bell,
+        far_end,
         musical,
     };
     Ok((rb, info))
@@ -517,6 +525,7 @@ fn build(p: &Value, audio_dur: f64) -> Result<(ReedBore, Info), Refusal> {
 struct Run {
     e: Vec<f64>,
     e_rad: Vec<f64>,
+    walls: Vec<f64>,
     mouth: Vec<f64>,
     jet: Vec<f64>,
     damp: Vec<f64>,
@@ -541,6 +550,7 @@ fn run(
     let mut r = Run {
         e: Vec::with_capacity(n_steps + 1),
         e_rad: Vec::with_capacity(n_steps + 1),
+        walls: Vec::with_capacity(n_steps + 1),
         mouth: Vec::with_capacity(n_steps + 1),
         jet: Vec::with_capacity(n_steps + 1),
         damp: Vec::with_capacity(n_steps + 1),
@@ -557,6 +567,7 @@ fn run(
         let s = rb.state();
         r.e.push(rb.energy());
         r.e_rad.push(rb.bore().radiated_energy());
+        r.walls.push(rb.bore().wall_loss());
         r.mouth.push(s.mouth_work);
         r.jet.push(s.jet_loss);
         r.damp.push(s.reed_damp_work);
@@ -613,14 +624,9 @@ fn ac_level(rb: &mut ReedBore, secs: f64) -> Result<f64, Refusal> {
 
 /// `_reed_sweep_block`: the blowing threshold and the pitch leverage, both at a FIXED N.
 fn sweep_block(info: &Info) -> Result<Value, Refusal> {
-    let right = if info.radiating {
-        End::Radiating
-    } else {
-        End::Open
-    };
     let fs = C0_AIR / (info.l / REED_SWEEP_N as f64);
     let fresh = |gamma: f64, fr: f64| -> Result<ReedBore, Refusal> {
-        let b = make_bore(info.l, fs, REED_SWEEP_N, right, info.r_bell)?;
+        let b = make_bore(info.l, fs, REED_SWEEP_N, info.far_end)?;
         reed_at_gamma(b, gamma, fr, info.q_reed)
     };
     let mut levels = Vec::with_capacity(REED_SWEEP_GAMMAS.len());
@@ -679,7 +685,7 @@ fn sweep_block(info: &Info) -> Result<Value, Refusal> {
         "bracket": [lo.map_or(Value::Null, num), hi.map_or(Value::Null, num)],
         "pitch": leverage,
         "f1": num(round_nd(f1, 3)),
-        "r_ratio": if info.radiating { num(info.ratio) } else { Value::Null },
+        "r_ratio": if info.bell() { num(info.ratio) } else { Value::Null },
     }))
 }
 
@@ -842,9 +848,6 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     let (mut rb, info) = build(p, audio_dur)?;
     let (fs, l) = (info.fs, info.l);
     let f1 = C0_AIR / (4.0 * l);
-    // The odd-harmonic and beating windows sit on the note PLAYED in musical mode: the reed pulls
-    // it up to semitones flat of the tube's c0 / 4L, out of a window a few bins wide (plan §6).
-    let anchor = info.musical.as_ref().map_or(f1, |m| m.tuning.played);
     let n_steps = round_int(audio_dur * fs).max(1);
     if n_steps > REED_WORK_MAX {
         return Err(Refusal::Param(format!(
@@ -871,6 +874,25 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     let tail0 = ((1.0 - REED_SETTLE_FRAC) * r.pickup.len() as f64) as usize;
     let ac_level = ac_rms(&r.pickup[tail0..]) / info.p_closing;
     let spoke = ac_level > REED_SPEAK_GATE;
+    // The odd-harmonic and beating windows sit on the note PLAYED where it can be far from the
+    // tube's c0 / 4L: the reed (musical mode) and the real losses each pull it out of a window a
+    // few bins wide (mapping plan §6). A flat tube in the physics controls keeps the nominal one.
+    let anchor = match (&info.musical, info.real()) {
+        (Some(m), _) => m.tuning.played,
+        (None, Some(tube)) => {
+            let own = wind::partial(tube, l, 1)?.map_or(f1, |(f, _)| f);
+            let tail = &r.pickup[tail0..];
+            let mean = np_mean(tail);
+            let ac: Vec<f64> = tail.iter().map(|v| v - mean).collect();
+            let heard = spectrum::measure_partials_near(&ac, fs, &[own], None)[0];
+            if spoke && heard.is_finite() {
+                heard
+            } else {
+                own
+            }
+        }
+        _ => f1,
+    };
     let stored: Vec<f64> = r.e.iter().zip(&r.e_rad).map(|(e, x)| e - x).collect();
     let last = |v: &[f64]| v[v.len() - 1];
     let breath = if last(&r.mouth) == 0.0 {
@@ -883,6 +905,10 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     let rad_frames: Vec<f64> = r.frame_rad.iter().map(|v| v / e_last).collect();
     let env_last = last(&r.env);
 
+    let mut losses = vec![("jet", &r.jet[..]), ("reed damping", &r.damp[..])];
+    if info.real().is_some() {
+        losses.push(("walls", &r.walls[..]));
+    }
     let energy = energy_block(
         &time,
         &r.e,
@@ -890,13 +916,14 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
         0.0,
         EnergyOpts {
             balance_work: Some(&r.mouth),
-            measured_loss: Some(vec![("jet", &r.jet), ("reed damping", &r.damp)]),
+            measured_loss: Some(losses),
             ..EnergyOpts::default()
         },
     );
     let sweep = sweep_block(&info)?;
-    let tuning = info.musical.as_ref().map(|m| {
-        let mut t = tuning_block(m, m.t60.map(|_| info.ratio), audio_dur);
+    let tuned = info.musical.as_ref().zip(info.real());
+    let tuning = tuned.map(|(m, tube)| -> Result<Value, Refusal> {
+        let mut t = tuning_block(m, tube, audio_dur)?;
         // The render read the way the search read its runs: the same rig run the same way, so
         // the same number, to the bit — or the search tuned a rig the page does not play.
         let heard = read_played_note(
@@ -925,7 +952,7 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
                 -buzz_db
             ));
         }
-        t
+        Ok(t)
     });
     let mut out = json!({
         "model": "reed",
@@ -956,12 +983,12 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
         "energy": energy,
         "meta": {
             "c": num(round_nd(C0_AIR, 3)),
-            "f1": num(round_nd(f1, 3)),
+            "f1": num(round_nd(if info.real().is_some() { anchor } else { f1 }, 3)),
             "num_steps": int(n_steps),
             "n_frames": int(n_frames as i64),
-            "ends": ["reed", if info.radiating { "radiating" } else { "open" }],
+            "ends": ["reed", wind::end_name(info.radiating, info.real().is_some())],
             "radiating": info.radiating,
-            "r_ratio": if info.radiating { num(info.ratio) } else { Value::Null },
+            "r_ratio": if info.bell() { num(info.ratio) } else { Value::Null },
             "Z0": num(info.z0),
             "gamma": num(round_nd(info.gamma, 4)),
             "p_mouth": num(round_nd(info.p_mouth, 2)),
@@ -987,8 +1014,13 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
             "sweep": sweep,
         },
     });
+    if let Some(tube) = info.real() {
+        out["meta"]["budget"]["wall_frac"] = num(round_nd(last(&r.walls) / breath, 4));
+        out["meta"]["width_mm"] = num(2e3 * tube.radius);
+        out["meta"]["ring"] = json!({"partials": wind::partials_json(tube, l, 5)?});
+    }
     if let Some(t) = tuning {
-        out["tuning"] = t;
+        out["tuning"] = t?;
     }
     Ok(out)
 }

@@ -317,8 +317,11 @@ Complete and validated:
   `S(x)` is carried from day one (cone/flare = a different area profile, not a rewrite). A
   frequency-independent `-2σU` drag is the passivity placeholder; `Params::with_walls` gives the real
   viscothermal walls (`crates/physsynth-core/src/wall_loss.rs`, `docs/dev/wind-loss-plan.md`:
-  `√ω` loss, high partials die first, every partial pulled flat — 27 cents at the default tube;
-  core only so far, not yet on the page). (Bell losses
+  `√ω` loss, high partials die first, every partial pulled flat — 27 cents at the default tube), and
+  `End::Unflanged` a real open pipe end (`crates/physsynth-core/src/open_end.rs`: high notes leave, low
+  ones come back, and the tube acts longer than it is). On the bore and reed pages both are on in
+  musical mode, where the tube's **width** sets the ring times, and a switch in the physics controls.
+  (Bell losses
   came with batch 2's radiating bell, then batch 3's dynamic mass-spring reed exciter.)
 - **Web viewer** — interactive offline recompute, and as of Phase D batch 16 **every resonator the
   core defines except the free beam has a panel**. Phase A wired the linear string family, Phase B

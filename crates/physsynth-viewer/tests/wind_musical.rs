@@ -1,29 +1,29 @@
-//! The wind pages' musical controls through the payload builder — `docs/dev/wind-mapping-plan.md`.
+//! The wind pages' musical controls and their real tube, through the payload builder —
+//! `docs/dev/wind-loss-plan.md` §8.
 //!
-//! The bore's mapping is held by core's `tests/bore_tuning.rs`, which reads the one-step map and
-//! the render. What is held here is the wiring, judged by what the page PLAYS: its measured
-//! partials against the odd series of the target, its ring time off the energy it has shed, and
-//! the musical page as the physics page fed the mapped tube. The reed's search is held by core's
-//! `tests/reed_tuning.rs`; here, its page plays the pitch to another ear, its bell is the one the
-//! FOUND tube needs, and each refusal says what to change.
+//! The tube's losses and its tuning are held by core's `tests/wall_loss.rs` and `tests/open_end.rs`.
+//! What is held here is the wiring, judged by what the page PLAYS: its measured partials and ring
+//! times, its energy book with the walls in it, and the musical page as the physics page fed the
+//! same tube. The reed's search is held by core's `tests/reed_tuning.rs`; here, its page plays the
+//! pitch to another ear, and each refusal says what to change.
 
 mod common;
 
 use common::{decode_f32, f, ok, sim};
-use physsynth_core::wind_tuning::tune_bore;
 use serde_json::{json, Value};
-use std::f64::consts::{LN_10, PI};
+use std::f64::consts::PI;
 
 /// The page's speed of sound, written out, not imported.
 const C0: f64 = 343.0;
 
 /// A bore request off the page's defaults, with decoys a musical build must not read: at
-/// `L = 1.5` the tube sounds 57 Hz, and `10^-1` is a bell forty times lossier than the mapping's.
+/// `L = 1.5` the tube sounds 57 Hz, `10^-1` is a bell that would kill the note in two bounces, and
+/// no page has a wind ring time any more.
 fn bore(overrides: Value) -> Value {
     let mut p = json!({
         "model": "bore", "controls": "musical", "domain": "radiating",
         "N": 100, "L": 1.5, "bell_ratio_exp": -1.0,
-        "f0": 200.0, "t60_low": 2.0,
+        "f0": 200.0, "t60_low": 0.01, "width_mm": 13.0,
         "pickup_position": 0.23, "audio_duration": 0.5, "animation_window": 0.02,
         "playback_speed": 0.02,
     });
@@ -69,138 +69,162 @@ fn refusal(p: &Value) -> String {
 // -- the bore ---------------------------------------------------------------------------------
 
 #[test]
-fn musical_keys_do_not_touch_the_physical_bore() {
+fn musical_keys_do_not_touch_the_flat_bore() {
     for domain in ["radiating", "open"] {
         let mut named = bore(json!({"controls": "physical", "domain": domain, "L": 0.7}));
         let a = ok(&named);
-        named.as_object_mut().unwrap().remove("controls");
-        named.as_object_mut().unwrap().remove("f0");
-        named.as_object_mut().unwrap().remove("t60_low");
+        for k in ["controls", "f0", "t60_low", "width_mm"] {
+            named.as_object_mut().unwrap().remove(k);
+        }
         assert_eq!(a, ok(&named), "{domain}");
-        assert!(a.get("tuning").is_none());
+        named["losses"] = json!("flat");
+        assert_eq!(a, ok(&named), "{domain}");
+        assert!(a.get("tuning").is_none() && a["meta"].get("ring").is_none());
     }
 }
 
 #[test]
-fn the_musical_bore_is_the_physics_bore_on_the_mapped_tube() {
-    for (domain, f0, t60) in [
-        ("radiating", 200.0, 2.0),
-        ("radiating", 61.7, 0.3),
-        ("open", 440.0, 2.0),
+fn the_musical_bore_is_the_physics_bore_with_real_losses() {
+    for (domain, f0, mm) in [
+        ("radiating", 200.0, 13.0),
+        ("radiating", 61.7, 30.0),
+        ("open", 440.0, 7.0),
     ] {
-        let musical = ok(&bore(json!({"domain": domain, "f0": f0, "t60_low": t60})));
-        let tu = tune_bore(f0, (domain == "radiating").then_some(t60), C0).unwrap();
-        let mut twin = bore(json!({"controls": "physical", "domain": domain, "L": tu.l}));
-        if let Some(r) = tu.r_ratio {
-            twin["bell_ratio_exp"] = json!(r.log10());
-        }
-        let mut stripped = musical.clone();
-        let t = stripped
-            .as_object_mut()
-            .unwrap()
-            .remove("tuning")
-            .expect("a tuning block");
-        // 10^log10(r) is the ratio to a few ulps, so the twin is close, not bit-equal.
-        assert_close(&stripped, &ok(&twin), 1e-9, domain);
-        assert_eq!(f(&t["L"]), tu.l);
-        assert_eq!(t["r_ratio"], tu.r_ratio.map_or(Value::Null, |r| json!(r)));
+        let mut musical = ok(&bore(json!({"domain": domain, "f0": f0, "width_mm": mm})));
+        let t = musical.as_object_mut().unwrap().remove("tuning").unwrap();
+        let twin = json!({"controls": "physical", "losses": "real", "domain": domain,
+            "L": t["L"], "width_mm": mm, "f0": 99.0});
+        assert_close(&musical, &ok(&bore(twin)), 1e-9, domain);
+        assert!((f(&t["width_mm"]) - mm).abs() < 1e-9);
     }
 }
 
 #[test]
-fn the_musical_bore_plays_the_odd_series_of_its_pitch() {
-    // A build that read the decoy L would sound 57 Hz: three of the partials below would be a
-    // semitone and more away.
-    for (f0, n) in [(200.0, 100), (97.3, 64)] {
-        let payload = ok(&bore(json!({"f0": f0, "N": n, "audio_duration": 1.0})));
-        let measured = payload["meta"]["spectrum"]["partials"]["measured"]
-            .as_array()
-            .unwrap();
-        assert!(measured.len() >= 3);
-        for (i, v) in measured.iter().enumerate() {
-            let want = (2 * i + 1) as f64 * f0;
-            let c = 1200.0 * (f(v) / want).log2();
-            assert!(
-                c.abs() < 1.0,
-                "f0 {f0}: partial {} at {} Hz, {c} cents",
-                i + 1,
-                f(v)
-            );
+fn the_musical_bore_plays_its_pitch_and_stretches_the_rest() {
+    // A build that read the decoy L would sound 57 Hz.
+    for (f0, n, mm) in [(200.0, 100, 13.0), (97.3, 64, 24.0)] {
+        let p = json!({"f0": f0, "N": n, "width_mm": mm, "audio_duration": 1.0});
+        let payload = ok(&bore(p));
+        let heard = &payload["meta"]["spectrum"]["partials"]["measured"];
+        let c = |i: usize| 1200.0 * (f(&heard[i]) / ((2 * i + 1) as f64 * f0)).log2();
+        assert!(c(0).abs() < 1.0, "{f0}: {} cents off", c(0));
+        assert!((f(&payload["meta"]["f1"]) - f0).abs() < 1e-3);
+        // The walls and the end pull the first partial flat the most, so the others sit sharp of
+        // its odd multiples.
+        assert!(c(1) > 3.0 && c(1) < 30.0, "{}", c(1));
+        for i in 0..3 {
+            let want = f(&payload["tuning"]["partials"][i]["f"]);
+            let miss = 1200.0 * (f(&heard[i]) / want).log2();
+            assert!(miss.abs() < 1.5, "partial {}: {miss} cents", i + 1);
         }
     }
 }
 
+/// The page reads each partial's ring time off its own render; the width moves it.
 #[test]
-fn the_musical_bore_rings_its_ring_time() {
-    // At lambda = 1 the whole state returns every round trip scaled by |rho|, so after a whole
-    // number of round trips (f0 D is whole: 100, 20 and 200 periods) the air keeps exactly
-    // 10^(-6 D / T60) of the energy it started with: the rest has left through the bell.
-    for (t60, d) in [(2.0, 0.5), (0.4, 0.1), (9.0, 1.0)] {
-        let payload = ok(&bore(json!({"t60_low": t60, "audio_duration": d})));
-        let left = 1.0 - f(&payload["meta"]["radiated_frac"]);
-        let want = 10f64.powf(-6.0 * d / t60);
-        assert!(
-            (left / want - 1.0).abs() < 1e-4,
-            "T60 {t60}: {left} of the energy left after {d} s, want {want}"
-        );
+fn the_width_sets_the_ring_times_the_render_shows() {
+    let mut firsts = Vec::new();
+    for mm in [6.0, 14.0, 30.0] {
+        let payload = ok(&bore(json!({"width_mm": mm, "audio_duration": 1.0})));
+        let rows = payload["meta"]["ring"]["partials"].as_array().unwrap();
+        assert!(rows.len() >= 5);
+        for (i, row) in rows.iter().take(4).enumerate() {
+            let (want, got) = (f(&row["t60"]), f(&row["measured_t60"]));
+            assert!((got / want - 1.0).abs() < 0.03, "{mm} mm: {got} vs {want}");
+            if i < 3 {
+                assert_eq!(row["t60"], payload["tuning"]["partials"][i]["t60"]);
+            }
+        }
+        assert!(f(&rows[2]["t60"]) < 0.6 * f(&rows[0]["t60"]));
+        firsts.push(f(&rows[0]["measured_t60"]));
+    }
+    assert!(
+        firsts[1] > 1.5 * firsts[0] && firsts[2] > 1.5 * firsts[1],
+        "{firsts:?}"
+    );
+}
+
+#[test]
+fn the_energy_book_has_the_walls_in_it() {
+    for domain in ["radiating", "open"] {
+        let payload = ok(&bore(json!({"domain": domain, "audio_duration": 1.0})));
+        let e = &payload["energy"];
+        assert_eq!(e["lossless"]["pass"], true, "{}", e["lossless"]);
+        let last = |k: &str| f(e["split"][k].as_array().unwrap().last().unwrap());
+        let total = f(e["value"].as_array().unwrap().last().unwrap());
+        let parts = last("acoustic") + last("radiated") + last("walls");
+        assert!((parts / total - 1.0).abs() < 1e-12);
+        let share = f(&payload["meta"]["wall_frac"]);
+        assert!((last("walls") / total - share).abs() < 1e-5);
+        assert!(share > 0.5, "{domain}: {share}");
+        assert_eq!(last("radiated") > 0.0, domain == "radiating");
+        let end = if domain == "open" {
+            "open"
+        } else {
+            "unflanged"
+        };
+        assert_eq!(payload["meta"]["ends"][1], end);
+        assert_eq!(payload["meta"]["r_ratio"], Value::Null);
     }
 }
 
 #[test]
-fn the_open_end_sets_the_pitch_alone() {
-    let payload = ok(&bore(
-        json!({"domain": "open", "f0": 300.0, "t60_low": 0.3}),
-    ));
-    let t = &payload["tuning"];
-    assert_eq!(t["t60"], Value::Null);
-    assert_eq!(t["r_ratio"], Value::Null);
-    assert!(t["message"].as_str().unwrap().contains("rings forever"));
-    assert_eq!(f(&payload["meta"]["radiated_frac"]), 0.0);
-    // The ring-time slider is not read: a value no bell could hold changes nothing.
-    let other = ok(&bore(
-        json!({"domain": "open", "f0": 300.0, "t60_low": 1e6}),
-    ));
-    assert_eq!(payload, other);
-}
-
-#[test]
-fn a_pitch_outside_the_tube_is_refused_with_the_range() {
+fn a_pitch_outside_the_tube_is_refused_with_a_range_that_plays() {
     for f0 in [40.0, 900.0] {
-        let msg = refusal(&bore(json!({"f0": f0})));
-        assert!(msg.contains("f0 must be in [42.88, 857.5] Hz"), "{msg}");
+        let msg = refusal(&bore(json!({"f0": f0, "N": 32})));
+        let inside = msg.split(['[', ']']).nth(1).unwrap();
+        let ends: Vec<f64> = inside.split(", ").map(|v| v.parse().unwrap()).collect();
+        assert!(ends[0] > 40.0 && ends[1] < 857.5, "{msg}");
+        for f0 in ends {
+            ok(&bore(json!({"f0": f0, "N": 32, "audio_duration": 0.25})));
+        }
     }
 }
 
 #[test]
-fn a_ring_time_past_the_bell_names_the_longest_at_that_pitch() {
-    // At 800 Hz the tube is 0.107 m and the bell's floor R/Z0 = 1e-4 rings 21.59 s.
-    let msg = refusal(&bore(json!({"f0": 800.0, "t60_low": 30.0, "N": 32})));
-    assert!(msg.contains("the longest is 21.59 s"), "{msg}");
-    // Just inside it renders.
-    ok(&bore(json!({"f0": 800.0, "t60_low": 21.0, "N": 32})));
+fn a_width_or_a_loss_the_page_does_not_have_is_refused() {
+    for model in ["bore", "reed"] {
+        for mm in [3.9, 41.0, f64::NAN] {
+            let msg = refusal(&bore(json!({"model": model, "width_mm": mm.to_string()})));
+            assert!(msg.contains("width_mm must be in [4.0, 40.0] mm"), "{msg}");
+        }
+        let msg = refusal(&bore(json!({"model": model, "losses": "none"})));
+        assert!(msg.contains("losses must be 'real' or 'flat'"), "{msg}");
+    }
 }
 
 #[test]
 fn the_budget_refusal_names_the_highest_pitch_that_fits() {
-    // N = 256, 1.5 s: fs = 4 N f0, so (300000 - 256) / (4 * 256 * 1.5) = 195.15 Hz fits (printed
-    // 195.1).
     let msg = refusal(&bore(json!({"f0": 400.0, "N": 256, "audio_duration": 1.5})));
-    assert!(
-        msg.contains("the highest pitch that fits is 195.1 Hz"),
-        "{msg}"
-    );
-    ok(&bore(json!({"f0": 195.0, "N": 256, "audio_duration": 1.5})));
+    let key = "the highest pitch that fits is ";
+    let named = &msg[msg.find(key).expect(&msg) + key.len()..];
+    let highest: f64 = named.trim_end_matches(" Hz.").parse().unwrap();
+    assert!((150.0..195.0).contains(&highest), "{msg}");
+    ok(&bore(
+        json!({"f0": highest, "N": 256, "audio_duration": 1.5}),
+    ));
 }
 
 // -- the reed ---------------------------------------------------------------------------------
 
+/// The longest render the page allows. The walls' total is 75 million small losses: added one by one
+/// it drifted past `1e-10`, once a step to 1.8e-12, compensated to 9e-14.
+#[test]
+fn the_longest_render_still_closes_its_book() {
+    let p = json!({"controls": "physical", "losses": "real", "L": 0.45, "N": 256,
+        "width_mm": 16.0, "audio_duration": 1.5});
+    let payload = ok(&bore(p));
+    let drift = f(&payload["energy"]["lossless"]["drift"]);
+    assert!(drift < 6e-13, "{drift:e}");
+}
+
 /// A reed request with every reed parameter off the page's defaults, and decoys a musical build
-/// must not read: `L = 1.5` and a bell `10^-1`.
+/// must not read: `L = 1.5`, a bell `10^-1` and a ring time.
 fn reed(overrides: Value) -> Value {
     let mut p = json!({
         "model": "reed", "controls": "musical", "domain": "radiating",
         "N": 100, "L": 1.5, "bell_ratio_exp": -1.0,
-        "f0": 196.0, "t60_low": 3.0,
+        "f0": 196.0, "t60_low": 0.01, "width_mm": 14.0,
         "gamma": 0.6, "f_reed": 2200.0, "q_reed": 5.0,
         "audio_duration": 0.6, "animation_window": 0.02, "playback_speed": 0.02,
     });
@@ -251,7 +275,7 @@ fn musical_keys_do_not_touch_the_physical_reed() {
     for domain in ["radiating", "open"] {
         let mut named = reed(json!({"controls": "physical", "domain": domain, "L": 0.6}));
         let a = ok(&named);
-        for k in ["controls", "f0", "t60_low"] {
+        for k in ["controls", "f0", "t60_low", "width_mm"] {
             named.as_object_mut().unwrap().remove(k);
         }
         assert_eq!(a, ok(&named), "{domain}");
@@ -271,6 +295,10 @@ fn the_musical_reed_plays_its_pitch_to_another_ear() {
         // the bit.
         assert_eq!(t["render_played"], t["played"], "{t}");
         assert!(f(&t["pull_cents"]) < 0.0, "the reed pulls flat: {t}");
+        // Its own note is the real tube's, below the ideal one's.
+        assert!(f(&t["tube_note"]) < 0.995 * C0 / (4.0 * f(&t["L"])), "{t}");
+        assert_eq!(payload["energy"]["balance"]["measured"]["pass"], true);
+        assert!(f(&payload["meta"]["budget"]["wall_frac"]) > 0.0);
         let audio: Vec<f64> = decode_f32(payload["audio"]["b64"].as_str().unwrap())
             .into_iter()
             .map(f64::from)
@@ -293,51 +321,38 @@ fn the_musical_reed_plays_its_pitch_to_another_ear() {
     }
 }
 
-/// The bell belongs to the tube the search FOUND (plan §6): `R/Z0 = tanh(3 ln10 L / (c0 T60))`
-/// at the payload's own L — not at `c0 / 4 f0`, which the reed's pull makes ~4 % too long here.
-/// The twin below cannot see this: it reads the same number the page built.
-#[test]
-fn the_reed_bell_is_built_for_the_tube_the_search_found() {
-    let payload = ok(&reed(json!({})));
-    let t = &payload["tuning"];
-    let l = f(&t["L"]);
-    let want = (3.0 * LN_10 * l / (C0 * 3.0)).tanh();
-    assert!((f(&t["r_ratio"]) / want - 1.0).abs() < 1e-12, "{t}");
-    assert!((f(&payload["meta"]["r_ratio"]) / want - 1.0).abs() < 1e-12);
-    // The control: the unpulled tube's bell is another number.
-    let unpulled = (3.0 * LN_10 * (C0 / (4.0 * 196.0)) / (C0 * 3.0)).tanh();
-    assert!((unpulled / want - 1.0).abs() > 1e-3);
-}
-
 #[test]
 fn the_musical_reed_is_the_physics_reed_on_the_found_tube() {
     for domain in ["radiating", "open"] {
         let musical = ok(&reed(json!({"domain": domain})));
         let t = musical["tuning"].clone();
-        let mut twin = reed(json!({"controls": "physical", "domain": domain, "L": t["L"]}));
-        if domain == "radiating" {
-            twin["bell_ratio_exp"] = json!(f(&t["r_ratio"]).log10());
-        }
+        let twin = reed(
+            json!({"controls": "physical", "losses": "real", "domain": domain,
+            "L": t["L"]}),
+        );
         let mut stripped = musical.clone();
         stripped.as_object_mut().unwrap().remove("tuning");
         let mut physics = ok(&twin);
-        // The harmonic and beating panels are anchored on the played note in musical mode and on
-        // c0/4L in physics, so they are the one place the twins differ by design.
+        // The harmonic and beating panels sit on the played note in both, but it is solved for in
+        // one and read off the render in the other. `c0/4L` is over 80 cents away from it.
+        for p in [&stripped, &physics] {
+            let at = f(&p["meta"]["spectrum"]["markers"][0]);
+            let c = 1200.0 * (at / f(&t["played"])).log2();
+            assert!(
+                c.abs() < 10.0,
+                "{domain}: the panel sits {c:+.1} cents off the note"
+            );
+            let named = f(&p["meta"]["f1"]);
+            assert!((named - at).abs() < 1e-3, "{domain}: {named} vs {at}");
+        }
         for p in [&mut stripped, &mut physics] {
             let meta = p["meta"].as_object_mut().unwrap();
             meta.remove("spectrum");
             meta.remove("beating");
+            meta.remove("f1");
         }
         assert_close(&stripped, &physics, 1e-9, domain);
     }
-}
-
-#[test]
-fn the_open_reed_reads_no_ring_time() {
-    let a = ok(&reed(json!({"domain": "open"})));
-    let b = ok(&reed(json!({"domain": "open", "t60_low": 1e6})));
-    assert_eq!(a, b);
-    assert_eq!(a["tuning"]["t60"], Value::Null);
 }
 
 #[test]
@@ -350,18 +365,14 @@ fn a_reed_refusal_says_what_to_change() {
             "too short to read a note this low",
         ),
         (
-            json!({"f0": 440.0, "gamma": 0.36, "f_reed": 3500.0, "q_reed": 8.0, "N": 64,
-                   "audio_duration": 0.2, "t60_low": 40.0}),
+            json!({"f0": 440.0, "gamma": 0.36, "f_reed": 2500.0, "q_reed": 4.0, "width_mm": 4.0, "N": 32,
+                   "audio_duration": 0.4}),
             "does not play the tube's note",
         ),
         (
             json!({"f0": 400.0, "N": 256, "audio_duration": 1.0}),
             // 300000 / (4 * 256 * 1.0) = 292.97
             "must stay below 293.0 Hz",
-        ),
-        (
-            json!({"f0": 600.0, "t60_low": 60.0, "N": 64, "audio_duration": 0.3}),
-            "longer than the bell can hold on the",
         ),
         // Under the early ceiling, the found tube is still too short for the budget.
         (
@@ -399,9 +410,10 @@ fn a_named_reed_limit_is_one_the_page_plays() {
     ok(&reed(long));
 }
 
-/// The grid's buzz near fs/2 (plan §7): warned of when it is in hearing and within 30 dB of the
-/// note. Cases far from the line: +9.6 dB (a heavy bell on a 45 Hz note at N = 64), -36.9 dB in
-/// hearing (11.6 kHz), and above hearing at any level.
+/// The grid's buzz near fs/2: warned of when it is in hearing and within 30 dB of the note. Real
+/// walls take most of it away (it was 27 dB under a 45 Hz note at N = 32 on the flat tube), so the
+/// loud cases are the widest tube blown hard. Cases far from the line: +10 dB at 7.9 kHz, -36 dB in
+/// hearing, and +36 dB at 63 kHz.
 #[test]
 fn an_audible_grid_buzz_is_warned_of() {
     let defaults = json!({"gamma": 0.51, "f_reed": 2500.0, "q_reed": 4.0, "audio_duration": 0.5});
@@ -410,7 +422,10 @@ fn an_audible_grid_buzz_is_warned_of() {
         common::merge(&mut p, over);
         ok(&p)["tuning"].clone()
     };
-    let loud = case(json!({"f0": 45.0, "N": 64, "t60_low": 0.3}));
+    let loud = case(
+        json!({"f0": 120.0, "N": 32, "gamma": 1.0, "f_reed": 3500.0, "q_reed": 8.0,
+        "width_mm": 40.0}),
+    );
     assert!(
         f(&loud["buzz_db"]) > -20.0 && f(&loud["buzz_hz"]) < 20_000.0,
         "{loud}"
@@ -420,14 +435,17 @@ fn an_audible_grid_buzz_is_warned_of() {
         loud["message"].as_str().unwrap().contains("raise N"),
         "{loud}"
     );
-    let quiet = case(json!({"f0": 45.0, "N": 128, "t60_low": 2.0}));
+    let quiet = case(json!({"f0": 45.0, "N": 64, "width_mm": 16.0}));
     assert!(
         f(&quiet["buzz_db"]) < -35.0 && f(&quiet["buzz_hz"]) < 20_000.0,
         "{quiet}"
     );
     assert_eq!(quiet["warn"], false, "{quiet}");
-    // Loud (-15 dB) but at 31 kHz: the 48 kHz audio's windowed-sinc filter cuts it.
-    let above = case(json!({"f0": 60.0, "N": 256, "t60_low": 0.3}));
+    // Loud, but at 63 kHz: the 48 kHz audio's windowed-sinc filter cuts it.
+    let above = case(
+        json!({"f0": 440.0, "N": 64, "gamma": 0.36, "f_reed": 1500.0,
+        "width_mm": 40.0}),
+    );
     assert!(
         f(&above["buzz_db"]) > -25.0 && f(&above["buzz_hz"]) > 25_000.0,
         "{above}"

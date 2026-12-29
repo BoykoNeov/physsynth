@@ -521,9 +521,20 @@
            There is deliberately NO σ slider. The bell's loss is BOOKED into Bore.energy(), which is
            why this model keeps the conservation verdict; the viscous σ is not booked, so exposing
            it would demote that verdict to a bare monotone check in exchange for a loss the bell
-           already provides physically. -->
+           already provides physically.
+           Real losses (wind loss plan §8) are the switch beside it: viscous and thermal walls and a
+           plain pipe end, all set by the tube's width and all booked. The musical controls always
+           use them, so the switch hides there. -->
       <fieldset class="group" data-show="bore reed">
-        <legend>Bell</legend>
+        <legend>Tube losses</legend>
+        <label class="field" id="wind-losses-field">
+          <span>Losses</span>
+          <select id="wind-losses">
+            <option value="flat">Simple — a bell with one R/Z₀</option>
+            <option value="real">Real — walls and open end, by width</option>
+          </select>
+        </label>
+        <div class="slider" data-param="width_mm" data-min="4" data-max="40" data-step="0.5" data-val="16" data-unit="mm" data-fixed="1"></div>
         <div class="slider" data-param="bell_ratio_exp" data-min="-4" data-max="1.4" data-step="0.1" data-val="-3.5" data-fixed="1" data-domain="radiating" data-hide-musical="bore reed"></div>
         <p class="hint" id="bore-hint"></p>
       </fieldset>

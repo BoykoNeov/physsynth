@@ -4,7 +4,8 @@
 //! BOOKED — `energy = acoustic + radiated` — so a lossless tube with a radiating end still
 //! conserves, and the energy panel plots the split (acoustic falling, radiated rising, sum flat).
 //! The viscous `sigma` is not booked, so it is pinned at zero and never exposed; `R/Z0` is the
-//! loss control.
+//! loss control. With real losses ([`crate::wind`]) the walls are a third booked channel, and the
+//! tube's width sets every loss.
 //!
 //! Three panels read the OPERATOR rather than a render: the discrete resonances (a generalized
 //! `eigsh` on the free pressure nodes), the dispersion-versus-lambda curve (eighteen such solves,
@@ -16,7 +17,7 @@ use physsynth_core::eigs::eigsh_shift_invert;
 use physsynth_core::fmt::py_float;
 use physsynth_core::pyfloat::scalar_pow;
 use physsynth_core::sparse::Csr;
-use physsynth_core::wind_tuning::{bore_partial, bore_t60, tune_bore};
+use physsynth_core::wind_tuning::RealTube;
 use serde_json::{json, Value};
 
 use crate::contact::band_spectrum;
@@ -26,7 +27,7 @@ use crate::py::{
 };
 use crate::reed::{C0_AIR, RHO0_AIR};
 use crate::string::{construction, int_at_least_one, FRAMES_PER_PERIOD, MAX_FRAMES, SPEED_MAX};
-use crate::{fnum, resample_normalize, Refusal, AUDIO_FS};
+use crate::{fnum, resample_normalize, wind, Refusal, AUDIO_FS};
 
 /// Grid range.
 pub const BORE_N_MIN: i64 = 32;
@@ -156,15 +157,15 @@ struct Info {
     radiating: bool,
     r_bell: f64,
     resonant: bool,
-    /// The musical targets `(f0, t60)` the tube was built from; `t60` is `None` on the open end.
-    musical: Option<(f64, Option<f64>)>,
+    /// The tube with real losses, when the request asks for them.
+    real: Option<RealTube>,
+    /// The musical pitch the tube was built for.
+    musical: Option<f64>,
 }
 
 /// The musical pitch's default: D3, a B-flat clarinet's lowest sounding note — the agent's call
 /// (wind mapping plan §3).
 pub const BORE_F0_DEFAULT: f64 = 146.83;
-/// The musical ring time's default (s) — the agent's call (wind mapping plan §3).
-pub const BORE_T60_DEFAULT: f64 = 2.0;
 
 /// True when a bore or reed request asks for musical controls (`controls`, because both pages'
 /// `domain` is already the far end).
@@ -172,83 +173,52 @@ pub fn is_musical(p: &Value) -> bool {
     p.get("controls").and_then(Value::as_str) == Some("musical")
 }
 
-/// The tube length and the bell's `R/Z0` from a pitch and a ring time (wind mapping plan §2): exact
-/// at every partial at `lambda = 1`. The ring time is read only with a bell — the ideal open end
-/// loses nothing (the human's call, plan §3) — and the page's `L` and `R/Z0` ranges are refused in
-/// the musical terms they limit.
-pub fn musical_tube(
-    p: &Value,
-    radiating: bool,
-    f0_default: f64,
-    t60_default: f64,
-) -> Result<(f64, Option<f64>, f64, Option<f64>), Refusal> {
-    let f0 = fnum(p, "f0", f0_default)?;
-    let t60 = if radiating {
-        Some(fnum(p, "t60_low", t60_default)?)
-    } else {
-        None
+/// The tube length a pitch asks for on a real tube (`docs/dev/wind-loss-plan.md` §8), refused with
+/// the range of pitches when no tube on the page is that long or that short.
+fn musical_length(tube: &RealTube, f0: f64) -> Result<f64, Refusal> {
+    let l = tube
+        .length_for(f0)
+        .map_err(|e| Refusal::Param(e.to_string()))?;
+    if (wind::L_MIN..=wind::L_MAX).contains(&l) {
+        return Ok(l);
+    }
+    let at = |l: f64| -> Result<f64, Refusal> {
+        Ok(wind::partial(tube, l, 1)?.map_or(f64::NAN, |(f, _)| f))
     };
-    let tu = tune_bore(f0, t60, C0_AIR).map_err(|e| Refusal::Param(e.to_string()))?;
-    if !(0.1..=2.0).contains(&tu.l) {
-        return Err(Refusal::Param(format!(
-            "f0 must be in [{}, {}] Hz here — the tube is 0.1 to 2 m long at c0 = {} m/s — got {}.",
-            round_nd(C0_AIR / 8.0, 2),
-            round_nd(C0_AIR / 0.4, 2),
-            pf(C0_AIR),
-            pf(f0)
-        )));
-    }
-    if let (Some(t), Some(ratio)) = (t60, tu.r_ratio) {
-        if ratio < BORE_R_RATIO_MIN {
-            return Err(Refusal::Param(format!(
-                "a ring time of {} s is longer than the bell can hold at {} Hz: the longest is \
-                 {} s (the bell's R/Z0 floor, {}). Shorten the ring time or lower the pitch.",
-                pf(t),
-                pf(f0),
-                round_nd(bore_t60(tu.l, BORE_R_RATIO_MIN, C0_AIR), 2),
-                pf(BORE_R_RATIO_MIN)
-            )));
-        }
-    }
-    Ok((tu.l, tu.r_ratio, f0, t60))
+    // Rounded inward: a named limit must play.
+    Err(Refusal::Param(format!(
+        "f0 must be in [{:.2}, {:.2}] Hz at this width — the tube is {} to {} m long — got {}.",
+        (at(wind::L_MAX)? * 100.0).ceil() / 100.0,
+        (at(wind::L_MIN)? * 100.0).floor() / 100.0,
+        pf(wind::L_MIN),
+        pf(wind::L_MAX),
+        pf(f0)
+    )))
 }
 
-/// The musical read-out (wind mapping plan §2): what the targets mapped to and the partials it
-/// sounds, each from the closed form the scheme meets exactly at `lambda = 1`.
-pub fn tuning_block(f0: f64, t60: Option<f64>, l: f64, ratio: Option<f64>) -> Value {
-    let partials: Vec<Value> = (1..=5)
-        .map(|m| {
-            json!({
-                "f": num(bore_partial(m, l, C0_AIR)),
-                "t60": ratio.map_or(Value::Null, |r| num(bore_t60(l, r, C0_AIR))),
-            })
-        })
-        .collect();
-    let warn = ratio.is_some_and(|r| r > BORE_RESONANT_RATIO);
-    let message = match t60 {
-        None => "the ideal open end loses nothing, so the tube rings forever: only the pitch is \
-                 set."
-            .to_owned(),
-        Some(_) if warn => format!(
-            "a ring this short takes a bell past R/Z0 = {}: the tube barely forms a standing wave, \
-             so the odd-harmonic panel does not apply.",
-            pf(BORE_RESONANT_RATIO)
-        ),
-        Some(t) => format!(
-            "every partial sounds on the odd series of f0 and rings {} s — exact at λ = 1.",
-            pf(t)
-        ),
+/// The musical read-out: the tube the pitch asked for and what its width does to each partial.
+fn tuning_block(f0: f64, l: f64, tube: &RealTube) -> Result<Value, Refusal> {
+    let partials = wind::partials_json(tube, l, 5)?;
+    let ideal = C0_AIR / (4.0 * f0);
+    let cause = if tube.end == End::Open {
+        "the walls drag on the air"
+    } else {
+        "the walls drag on the air and the air past the open end moves with it"
     };
-    json!({
+    let message = format!(
+        "The width sets how long each partial rings, high ones the shortest. The tube is {:.1} mm \
+         shorter than an ideal one at this pitch: {cause}.",
+        1e3 * (ideal - l)
+    );
+    Ok(json!({
         "kind": "bore",
         "f0": num(f0),
-        "t60": t60.map_or(Value::Null, num),
+        "width_mm": num(2e3 * tube.radius),
         "L": num(l),
-        "r_ratio": ratio.map_or(Value::Null, num),
         "partials": partials,
-        "warn": warn,
+        "warn": false,
         "message": message,
-    })
+    }))
 }
 
 /// `_build_bore`.
@@ -264,14 +234,13 @@ fn build(p: &Value) -> Result<(Bore, Info), Refusal> {
             crate::py::repr_str(&domain)
         )));
     }
+    let radiating = domain == "radiating";
+    let real = wind::real_tube(p, radiating, n.clamp(BORE_N_MIN, BORE_N_MAX) as usize)?;
     let mut musical = None;
-    let mut mapped_ratio = None;
-    if is_musical(p) {
-        let (ml, ratio, f0, t60) =
-            musical_tube(p, domain == "radiating", BORE_F0_DEFAULT, BORE_T60_DEFAULT)?;
-        l = ml;
-        mapped_ratio = ratio;
-        musical = Some((f0, t60));
+    if let (true, Some(tube)) = (is_musical(p), &real) {
+        let f0 = fnum(p, "f0", BORE_F0_DEFAULT)?;
+        l = musical_length(tube, f0)?;
+        musical = Some(f0);
     }
     if !(0.1..=2.0).contains(&l) {
         return Err(Refusal::Param(format!(
@@ -284,8 +253,8 @@ fn build(p: &Value) -> Result<(Bore, Info), Refusal> {
             "N must be in [{BORE_N_MIN}, {BORE_N_MAX}] for the bore, got {n}."
         )));
     }
-    let ratio = mapped_ratio.unwrap_or_else(|| scalar_pow(10.0, ratio_exp));
-    if !(BORE_R_RATIO_MIN..=BORE_R_RATIO_MAX).contains(&ratio) {
+    let ratio = scalar_pow(10.0, ratio_exp);
+    if real.is_none() && !(BORE_R_RATIO_MIN..=BORE_R_RATIO_MAX).contains(&ratio) {
         return Err(Refusal::Param(format!(
             "the bell's R/Z0 must be in [{}, {}], got {} (bell_ratio_exp = {}).",
             pf(BORE_R_RATIO_MIN),
@@ -294,12 +263,17 @@ fn build(p: &Value) -> Result<(Bore, Info), Refusal> {
             pf(ratio_exp)
         )));
     }
-    let radiating = domain == "radiating";
-    let z0 = RHO0_AIR * C0_AIR / (std::f64::consts::PI * BORE_RADIUS * BORE_RADIUS);
+    let radius = real.map_or(BORE_RADIUS, |t| t.radius);
+    let z0 = RHO0_AIR * C0_AIR / (std::f64::consts::PI * radius * radius);
     let fs = C0_AIR / (BORE_LAMBDA * (l / n as f64));
-    let r_bell = if radiating { ratio * z0 } else { 0.0 };
-    let right = if radiating { End::Radiating } else { End::Open };
-    let b = make_bore(l, fs, n as usize, right, r_bell)?;
+    let b = match &real {
+        Some(tube) => Bore::new(tube.at(l).map_err(|e| Refusal::Param(e.to_string()))?),
+        None => {
+            let right = if radiating { End::Radiating } else { End::Open };
+            let r_bell = if radiating { ratio * z0 } else { 0.0 };
+            make_bore(l, fs, n as usize, right, r_bell)?
+        }
+    };
     let info = Info {
         l,
         n: n as usize,
@@ -309,7 +283,8 @@ fn build(p: &Value) -> Result<(Bore, Info), Refusal> {
         ratio,
         radiating,
         r_bell: b.params().r_bell,
-        resonant: !radiating || ratio <= BORE_RESONANT_RATIO,
+        resonant: real.is_some() || !radiating || ratio <= BORE_RESONANT_RATIO,
+        real,
         musical,
     };
     Ok((b, info))
@@ -341,6 +316,14 @@ fn reflection_block(info: &Info) -> Result<Value, Refusal> {
         "curve".into(),
         json!({"ratio": finite_list(&ratios, Some(5)), "shed": finite_list(&curve, Some(6))}),
     );
+    if info.real.is_some() {
+        block.insert("curve".into(), Value::Null);
+        block.insert(
+            "note".into(),
+            json!("a real open end has no single R: it reflects low notes and lets high ones go."),
+        );
+        return Ok(Value::Object(block));
+    }
     if !info.radiating {
         block.insert(
             "note".into(),
@@ -374,6 +357,49 @@ fn reflection_block(info: &Info) -> Result<Value, Refusal> {
     block.insert("anechoic".into(), json!((info.ratio - 1.0).abs() < 1e-9));
     block.insert("steps".into(), int(info.n as i64));
     Ok(Value::Object(block))
+}
+
+/// The real tube's partials, each ring time read off the render against the one the scheme's own
+/// resonance condition gives: a windowed amplitude early in the run and one later.
+fn ring_block(tube: &RealTube, l: f64, fs: f64, pickup: &[f64]) -> Result<Value, Refusal> {
+    let first = wind::partial(tube, l, 1)?.map_or(C0_AIR / (4.0 * l), |(f, _)| f);
+    // Three periods of the first partial: the window's skirts then end short of the next one.
+    let width = ((3.0 * fs / first) as usize).max(8);
+    let amplitude = |from: usize, f: f64| {
+        let w = 2.0 * std::f64::consts::PI / fs;
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, v) in pickup[from..from + width].iter().enumerate() {
+            let hann = 0.5 - 0.5 * (w * fs * (i as f64 + 0.5) / width as f64).cos();
+            let phase = w * f * i as f64;
+            re += hann * v * phase.cos();
+            im -= hann * v * phase.sin();
+        }
+        re.hypot(im)
+    };
+    let mut rows = Vec::new();
+    for m in 1..=6 {
+        let Some((f, t60)) = wind::partial(tube, l, m)? else {
+            continue;
+        };
+        if f > 0.45 * fs {
+            break;
+        }
+        // Far enough apart to see 20 dB go, or as far as the render lasts.
+        let gap = ((t60 / 3.0 * fs) as usize).min(pickup.len().saturating_sub(width));
+        let measured = if gap < width {
+            Value::Null
+        } else {
+            let (a, b) = (amplitude(0, f), amplitude(gap, f));
+            num(3.0 * std::f64::consts::LN_10 * gap as f64 / fs / (a / b).ln())
+        };
+        rows.push(json!({
+            "f": num(f),
+            "t60": num(t60),
+            "measured_t60": measured,
+            "cents": num(modal::cents(f, (2 * m - 1) as f64 * C0_AIR / (4.0 * l))),
+        }));
+    }
+    Ok(json!({"width_mm": num(2e3 * tube.radius), "partials": rows}))
 }
 
 /// `_bore_dispersion_block`: cents versus lambda, from the eigenvalue oracle alone.
@@ -429,11 +455,18 @@ fn signature_block(pickup: &[f64], fs: f64, info: &Info) -> Result<Value, Refusa
             .filter(|&f| f < 0.45 * fs)
             .collect();
     let ideal = make_bore(info.l, fs, info.n, End::Open, 0.0)?;
-    let mut eig = eigenfrequencies(&ideal, n_partials)?;
+    let mut eig = match &info.real {
+        // The scheme's own partials with its losses, which pull each one flat by its own amount.
+        Some(tube) => (1..=n_partials)
+            .map(|m| Ok(wind::partial(tube, info.l, m)?.map_or(cont[m - 1], |(f, _)| f)))
+            .collect::<Result<Vec<f64>, Refusal>>()?,
+        None => eigenfrequencies(&ideal, n_partials)?,
+    };
     eig.truncate(cont.len());
-    let measured = spectrum::measure_partials_near(pickup, fs, &cont, None);
+    let near = if info.real.is_some() { &eig } else { &cont };
+    let measured = spectrum::measure_partials_near(pickup, fs, near, None);
 
-    let f1 = cont[0];
+    let f1 = near[0];
     let s = spectrum::magnitude_spectrum(pickup, fs, 2);
     let df = s.freqs[1] - s.freqs[0];
     let peak_near = |f: f64| -> f64 {
@@ -526,15 +559,24 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     let (fs, l, n) = (info.fs, info.l, info.n as i64);
     let f1 = C0_AIR / (4.0 * l);
     let n_steps = round_int(audio_dur * fs).max(1);
-    let n_refl = if info.radiating { n } else { 0 };
+    let n_refl = if info.radiating && info.real.is_none() {
+        n
+    } else {
+        0
+    };
     if n_steps + n_refl > BORE_WORK_MAX {
-        // Musical: fs = c0 N / L = 4 N f0, so the pitch spends the budget too — name the highest
-        // that fits at this N and duration.
-        let fits = if info.musical.is_some() {
-            let f_max = (BORE_WORK_MAX - n_refl) as f64 / (4.0 * n as f64 * audio_dur);
-            format!(" At this N and duration the highest pitch that fits is {f_max:.1} Hz.")
-        } else {
-            String::new()
+        // Musical: fs = c0 N / L, so the pitch spends the budget too — name the highest that fits,
+        // the note of the shortest tube that does.
+        let fits = match (&info.real, info.musical) {
+            (Some(tube), Some(_)) => {
+                let shortest = audio_dur * C0_AIR * n as f64 / (BORE_WORK_MAX - 1) as f64;
+                let f_max = wind::partial(tube, shortest, 1)?.map_or(f64::NAN, |(f, _)| f);
+                format!(
+                    " At this N and duration the highest pitch that fits is {:.1} Hz.",
+                    (f_max * 10.0).floor() / 10.0
+                )
+            }
+            _ => String::new(),
         };
         return Err(Refusal::Param(format!(
             "this configuration needs {} steps across the render and the reflection run (budget \
@@ -557,6 +599,7 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     // -- one run: pickup, both energy channels, frames, the running envelope
     let nodes = info.n + 1;
     let (mut e_ac, mut e_rad, mut pickup) = (Vec::new(), Vec::new(), Vec::new());
+    let mut e_wall = vec![b.wall_loss()];
     let mut env = vec![0.0f64; nodes];
     let (mut frames, mut frame_steps, mut frame_rad) = (Vec::new(), Vec::new(), Vec::new());
     let sample =
@@ -578,6 +621,7 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     frame_rad.push(b.radiated_energy());
     for i in 1..=n_steps as usize {
         b.step(None);
+        e_wall.push(b.wall_loss());
         sample(&b, &mut e_ac, &mut e_rad, &mut pickup, &mut env);
         if i <= n_anim as usize && i % anim_stride as usize == 0 {
             frames.push(b.p().to_vec());
@@ -595,15 +639,31 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     let field_amp = if flat.is_empty() { 0.0 } else { max_abs(&flat) };
     let (audio48, peak) = resample_normalize(&pickup, fs);
     // THE VERDICT RIDES ON THE TOTAL; the split rides alongside for the panel.
-    let e_total: Vec<f64> = e_ac.iter().zip(&e_rad).map(|(a, r)| a + r).collect();
+    let e_total: Vec<f64> = e_ac
+        .iter()
+        .zip(&e_rad)
+        .zip(&e_wall)
+        // The flat tube's total stays the two-term sum it always was.
+        .map(|((a, r), w)| {
+            if info.real.is_some() {
+                a + r + w
+            } else {
+                a + r
+            }
+        })
+        .collect();
+    let mut split = vec![("acoustic", &e_ac[..]), ("radiated", &e_rad[..])];
+    if info.real.is_some() {
+        split.push(("walls", &e_wall[..]));
+    }
     let time: Vec<f64> = (0..e_total.len()).map(|i| i as f64 / fs).collect();
     let e0 = if e_total[0] == 0.0 { 1.0 } else { e_total[0] };
     let rad_frames: Vec<f64> = frame_rad.iter().map(|v| v / e0).collect();
     let times: Vec<f64> = frame_steps.iter().map(|&i| i as f64 / fs).collect();
-    let ends = json!(["closed", if info.radiating { "radiating" } else { "open" }]);
-    let tuning = info
-        .musical
-        .map(|(f0, t60)| tuning_block(f0, t60, l, t60.map(|_| info.ratio)));
+    let ends = json!([
+        "closed",
+        wind::end_name(info.radiating, info.real.is_some())
+    ]);
 
     let mut out = json!({
         "model": "bore",
@@ -628,7 +688,7 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
             "n": int(audio48.len() as i64),
         },
         "energy": energy_block(&time, &e_total, true, 0.0, EnergyOpts {
-            split: Some(vec![("acoustic", &e_ac), ("radiated", &e_rad)]),
+            split: Some(split),
             ..EnergyOpts::default()
         }),
         "meta": {
@@ -639,7 +699,7 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
             "probe_x": num(round_nd(x[pickup_idx], 4)),
             "ends": ends,
             "radiating": info.radiating,
-            "r_ratio": if info.radiating { num(info.ratio) } else { Value::Null },
+            "r_ratio": if info.radiating && info.real.is_none() { num(info.ratio) } else { Value::Null },
             "Z0": num(info.z0),
             "R_bell": num(info.r_bell),
             "radiated_frac": num(round_nd(e_rad[e_rad.len() - 1] / e0, 6)),
@@ -650,8 +710,16 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
             "spectrum": signature_block(&pickup, fs, &info)?,
         },
     });
-    if let Some(t) = tuning {
-        out["tuning"] = t;
+    if let Some(tube) = &info.real {
+        out["meta"]["ring"] = ring_block(tube, l, fs, &pickup)?;
+        // The page names the note it shows from this: the tube's own, not `c0 / 4L`.
+        let own = wind::partial(tube, l, 1)?.map_or(f1, |(f, _)| f);
+        out["meta"]["f1"] = num(round_nd(own, 3));
+        let last = e_wall[e_wall.len() - 1];
+        out["meta"]["wall_frac"] = num(round_nd(last / e0, 6));
+        if let Some(f0) = info.musical {
+            out["tuning"] = tuning_block(f0, l, tube)?;
+        }
     }
     Ok(out)
 }

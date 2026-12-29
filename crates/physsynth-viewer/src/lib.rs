@@ -49,6 +49,7 @@ pub mod sympathetic;
 pub mod tension;
 pub mod vk;
 pub mod vkroom;
+pub mod wind;
 
 use serde_json::{json, Value};
 
