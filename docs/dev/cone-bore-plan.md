@@ -62,7 +62,7 @@ and is second order.
 shape, by marching the scheme's own nodes at a complex frequency. Equal radii are the cylinder bit for
 bit, and a cylinder still goes the way it did.
 
-**Bars** (`crates/physsynth-core/tests/cone.rs`, 11):
+**Bars** (`crates/physsynth-core/tests/cone.rs`, 12):
 
 | claim | measured |
 |---|---|
@@ -71,13 +71,17 @@ bit, and a cylinder still goes the way it did.
 | partials of two cones and two flares, `N` 64 → 128 | ≤ 0.12 c, falling by 4 |
 | the response to a kick, against the equations marched in the test, every radius in its place | ≤ 4.5e-13 |
 | what the walls pull, against Kirchhoff's integrated tube, on three shapes and two gases | 0.01 c of 98 |
+| a solved resonance, put back into those equations | ≤ 5.5e-14 left over |
 | a tube read backwards | < 1e-12 |
 | the reed's balance on a cone | 4.1e-15 |
 
-**Plants, each red so far:** the segment area from the mean radius; `C = hS`; either end's node gain taken
-from the other; the left opening's radius or `Z0` taken from the right; the scalar radius from the left
-end. The left opening's two are red on the backwards tube alone. Still to run: the reed's half cell and
-gain, the walls' places and radii, the solver's end node.
+**Plants, each red:** the segment area from the mean radius; `C = hS`; either end's node gain taken from
+the other; either end's compliance rate left a cylinder's; the left opening's radius or `Z0` taken from
+the right; the scalar radius from the left end; the reed's half cell left a cylinder's, and its gain
+from the far end; every wall layer the first one; a segment's wall radius from its left node, or from the
+arithmetic mean; the solver's end admittance off its average, and its end node's walls from the closed
+end. The left opening's two are red on the backwards tube alone. The last was red nowhere until it got its
+own bar: a solved resonance must leave nothing over in the equations as the test writes them.
 
 ## 5. A reed needs the rest of the cone
 

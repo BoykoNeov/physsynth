@@ -267,6 +267,55 @@ fn the_partials_are_the_exact_ones_and_close_in_at_second_order() {
     }
 }
 
+/// The scheme's equations written out again: what is left over at the far end, and the pressure there,
+/// from the pressure and flow the closed end starts with, at a complex frequency `s`.
+fn marched(rig: &Rig, s: Cx, mut pressure: Cx, mut flow: Cx) -> (Cx, Cx) {
+    let (k, walls) = (1.0 / rig.fs(), rig.walls.unwrap());
+    let one = cx(1.0, 0.0);
+    let zeta = (s * -k).exp();
+    let (d, mean) = ((one - zeta) * (1.0 / k), (one + zeta) * 0.5);
+    let warped = d / mean;
+    let table = |t: &[(f64, f64)], beta: f64| {
+        t.iter().fold(cx(0.0, 0.0), |a, &(w, r)| {
+            a + warped * w / (cx(r, 0.0) + warped * (1.0 / beta))
+        })
+    };
+    let beta = |a: f64| walls.mu / (rig.rho0 * a * a);
+    let heat = |l: usize| table(&THERMAL, beta(rig.radii[l]) / walls.prandtl) * (walls.gamma - 1.0);
+    let drag = |j: usize| {
+        let b = beta((rig.radii[j] * rig.radii[j + 1]).sqrt());
+        cx(8.0 * b, 0.0) + table(&VISCOUS, b)
+    };
+    let stiff = rig.rho0 * rig.c0 * rig.c0;
+    let h = rig.l / rig.n() as f64;
+    let area = |a: f64, b: f64| PI * a * b;
+    let volume = |l: usize| {
+        let r = &rig.radii;
+        let near = |i: usize| area(r[l], r[l]) + area(r[l], r[i]);
+        let left = if l > 0 { near(l - 1) } else { 0.0 };
+        let right = if l < rig.n() { near(l + 1) } else { 0.0 };
+        0.25 * h * (left + right)
+    };
+    let tail = rig.radii[rig.n()];
+    let y = if rig.ends.1 == End::Radiating {
+        cx(1.0 / rig.r_bell, 0.0)
+    } else {
+        let x = warped * (tail / rig.c0);
+        let circuit = BRANCHES.iter().fold(cx(CONDUCTANCE, 0.0), |y, &(l, r, k)| {
+            y + one / (x * l + cx(r, 0.0) + cx(k, 0.0) / x)
+        });
+        circuit * (area(tail, tail) / (rig.rho0 * rig.c0))
+    };
+    for j in 0..rig.n() {
+        flow = flow - (d + mean * heat(j)) * pressure * (volume(j) / stiff) / zeta;
+        let push = rig.rho0 * h / area(rig.radii[j], rig.radii[j + 1]);
+        pressure = pressure - (d + mean * drag(j)) * flow * push;
+    }
+    let n = rig.n();
+    let node = (d + mean * heat(n)) * (volume(n) / stiff) + mean * y;
+    (flow - node * pressure / zeta, pressure)
+}
+
 /// The scheme answers a kick at the closed end, at a complex frequency, as its own equations marched
 /// node by node say: every radius in its place, in the areas, both wall layers and the end.
 #[test]
@@ -291,64 +340,41 @@ fn a_shaped_tube_with_walls_and_a_real_end_answers_as_its_equations_say() {
                 b.step(None);
             }
 
-            let one = cx(1.0, 0.0);
+            let (one, none) = (cx(1.0, 0.0), cx(0.0, 0.0));
             let zeta = (s * -p.k).exp();
-            let (d, mean) = ((one - zeta) * (1.0 / p.k), (one + zeta) * 0.5);
-            let warped = d / mean;
-            let table = |t: &[(f64, f64)], beta: f64| {
-                t.iter().fold(cx(0.0, 0.0), |a, &(w, r)| {
-                    a + warped * w / (cx(r, 0.0) + warped * (1.0 / beta))
-                })
-            };
-            let beta = |a: f64| walls.mu / (rig.rho0 * a * a);
-            let heat = |l: usize| {
-                table(&THERMAL, beta(rig.radii[l]) / walls.prandtl) * (walls.gamma - 1.0)
-            };
-            let drag = |j: usize| {
-                let b = beta((rig.radii[j] * rig.radii[j + 1]).sqrt());
-                cx(8.0 * b, 0.0) + table(&VISCOUS, b)
-            };
-            let stiff = rig.rho0 * rig.c0 * rig.c0;
-            let h = rig.l / rig.n() as f64;
-            let area = |a: f64, b: f64| PI * a * b;
-            let volume = |l: usize| {
-                let r = &rig.radii;
-                let near = |i: usize| area(r[l], r[l]) + area(r[l], r[i]);
-                let left = if l > 0 { near(l - 1) } else { 0.0 };
-                let right = if l < rig.n() { near(l + 1) } else { 0.0 };
-                0.25 * h * (left + right)
-            };
-            let tail = rig.radii[rig.n()];
-            let y = if ends.1 == End::Radiating {
-                cx(1.0 / rig.r_bell, 0.0)
-            } else {
-                let x = warped * (tail / rig.c0);
-                let circuit = BRANCHES.iter().fold(cx(CONDUCTANCE, 0.0), |y, &(l, r, k)| {
-                    y + one / (x * l + cx(r, 0.0) + cx(k, 0.0) / x)
-                });
-                circuit * (area(tail, tail) / (rig.rho0 * rig.c0))
-            };
-            // What is left at the far end, and the pressure there, from (pressure, flow) at the start.
-            let march = |mut pressure: Cx, mut flow: Cx| {
-                for j in 0..rig.n() {
-                    flow = flow - (d + mean * heat(j)) * pressure * (volume(j) / stiff) / zeta;
-                    let push = rig.rho0 * h / area(rig.radii[j], rig.radii[j + 1]);
-                    pressure = pressure - (d + mean * drag(j)) * flow * push;
-                }
-                let n = rig.n();
-                let node = (d + mean * heat(n)) * (volume(n) / stiff) + mean * y;
-                (flow - node * pressure / zeta, pressure)
-            };
+            let (r0, r1) = (rig.radii[0], rig.radii[1]);
+            let volume = 0.25 * rig.l / rig.n() as f64 * PI * r0 * (r0 + r1);
+            let compliance = volume / (rig.rho0 * rig.c0 * rig.c0);
             // The kick lands after the node's own solve: a flow of `C gain / k` into it.
             let gain = p.walls.as_ref().unwrap().node_gain(0);
-            let kick = one * (volume(0) / stiff * gain / p.k) / zeta;
-            let (a, b) = (march(one, cx(0.0, 0.0)), march(cx(0.0, 0.0), kick));
+            let kick = one * (compliance * gain / p.k) / zeta;
+            let (a, b) = (marched(&rig, s, one, none), marched(&rig, s, none, kick));
             let start = b.0 / a.0 * -1.0;
             let end = start * a.1 + b.1;
             let miss = |got: Cx, want: Cx| (got - want).abs() / want.abs();
             let (near, far) = (miss(first, start), miss(last, end));
             println!("{ends:?} f {f}: {near:.1e} at the kick, {far:.1e} at the end");
             assert!(near < 1e-10 && far < 1e-9, "f {f}: {near:e} {far:e}");
+        }
+    }
+}
+
+/// At a solved resonance those equations hold with nothing driving them, the end node's walls included.
+#[test]
+fn a_solved_resonance_leaves_nothing_over_in_the_equations() {
+    let mut rig = Rig::new(0.41, 24, |x| 0.0021 + 0.02 * x + 0.05 * x * x);
+    (rig.lam, rig.rho0, rig.c0, rig.walls) = (0.8, 0.71, 402.0, Some(GAS));
+    for (end, r_bell) in [(End::Unflanged, 0.0), (End::Radiating, 2.0e4)] {
+        (rig.ends, rig.r_bell) = ((End::Closed, end), r_bell);
+        for m in [1, 2, 4] {
+            let (f, t60) = tube_resonance(&rig.params(), m).unwrap();
+            let left = |f: f64| {
+                let s = cx(-(1000f64.ln()) / t60, 2.0 * PI * f);
+                marched(&rig, s, cx(1.0, 0.0), cx(0.0, 0.0)).0.abs()
+            };
+            let share = left(f) / left(1.01 * f);
+            println!("{end:?} {m}: {share:.1e}");
+            assert!(share < 1e-8, "{end:?} {m}: {share:e}");
         }
     }
 }
