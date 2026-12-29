@@ -903,12 +903,12 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     // The odd-harmonic and beating windows sit on the note PLAYED where it can be far from the
     // tube's c0 / 4L: the reed (musical mode) and the real losses each pull it out of a window a
     // few bins wide (mapping plan §6). A flat tube in the physics controls keeps the nominal one.
-    // A cone's reed may be an octave up, on the second partial: it is read by ear, not looked for
-    // beside the first.
-    let cone = info.real().filter(|t| t.shape == Shape::Cone);
+    // A cone's reed may be an octave up, on the second partial: on a shaped tube it is read by ear, not
+    // looked for beside the first.
+    let shaped = info.real().filter(|t| t.shape != Shape::Cylinder);
     let anchor = match (&info.musical, info.real()) {
         (Some(m), _) => m.tuning.played,
-        (None, Some(_)) if cone.is_some() => {
+        (None, Some(_)) if shaped.is_some() => {
             match read_played_note(
                 &r.pickup[1..],
                 fs,

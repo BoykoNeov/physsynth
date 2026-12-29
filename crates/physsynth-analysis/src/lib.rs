@@ -85,6 +85,7 @@ pub mod damping;
 pub mod dispersion;
 pub mod duffing;
 pub mod elliptic;
+pub mod flare;
 pub mod horizon;
 pub mod horn;
 pub mod modal;

@@ -340,7 +340,14 @@ impl std::error::Error for RealTubeError {}
 /// lowest note it holds over the widest range of breath, length and width.
 pub const CONE_RATIO: f64 = 3.5;
 
-/// The shape of a [`RealTube`]. Both scale with the length, so a tube twice as long sounds the same
+/// How wide a bell is at its open end, for the tube it ends (`docs/dev/cone-bore-plan.md` §8): with
+/// [`BELL_SHARE`], of the bells tried the one a 16 mm, 0.6 m tube carries with every partial
+/// probed within 5 cents of the whole sound field's.
+pub const BELL_RATIO: f64 = 3.0;
+/// How much of the tube is its bell.
+pub const BELL_SHARE: f64 = 0.25;
+
+/// The shape of a [`RealTube`]. All scale with the length, so a tube twice as long sounds the same
 /// partials an octave down, but for its losses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
@@ -350,12 +357,15 @@ pub enum Shape {
     /// mouthpiece: a straight stretch a third as long as the missing tip, which so holds the tip's
     /// air. Without it the partials are 1 : 2.17 : 3.42 and the reed jumps off the first.
     Cone,
+    /// A cylinder whose last [`BELL_SHARE`] flares as `cosh`, so without a corner, to [`BELL_RATIO`]
+    /// times its width.
+    Bell,
 }
 
 /// The tube of a wind instrument with real losses, but for its length.
 #[derive(Debug, Clone, Copy)]
 pub struct RealTube {
-    /// Cylinder, or cone with its mouthpiece.
+    /// Cylinder, cone with its mouthpiece, or cylinder with a bell.
     pub shape: Shape,
     /// Bore radius (m), at the closed end if the tube tapers.
     pub radius: f64,
@@ -377,13 +387,24 @@ impl RealTube {
         match self.shape {
             Shape::Cylinder => self.radius,
             Shape::Cone => CONE_RATIO * self.radius,
+            Shape::Bell => BELL_RATIO * self.radius,
         }
+    }
+
+    /// The bell of a tube of length `l` by itself: its length, and its radius and slope at `x` from where
+    /// it starts. `None` for a shape without one.
+    pub fn bell(&self, l: f64) -> Option<(f64, impl Fn(f64) -> (f64, f64))> {
+        let (length, a) = (BELL_SHARE * l, self.radius);
+        let m = BELL_RATIO.acosh() / length;
+        (self.shape == Shape::Bell).then_some((length, move |x: f64| {
+            (a * (m * x).cosh(), a * m * (m * x).sinh())
+        }))
     }
 
     /// How much of the length is mouthpiece: none of a cylinder's.
     pub fn mouthpiece(&self) -> f64 {
         match self.shape {
-            Shape::Cylinder => 0.0,
+            Shape::Cylinder | Shape::Bell => 0.0,
             // The tip is `1 / (CONE_RATIO - 1)` of the cone's length, and a cone holds the air of a
             // cylinder a third as long.
             Shape::Cone => {
@@ -418,6 +439,13 @@ impl RealTube {
                     .collect();
                 Params::tapered(l, fs, &radii, ends, 0.0, 0.0, self.rho0, self.c0)
             }
+            Shape::Bell => {
+                let (length, radius) = self.bell(l).expect("a bell");
+                let radii: Vec<f64> = (0..=self.n)
+                    .map(|i| radius((l * i as f64 / self.n as f64 - (l - length)).max(0.0)).0)
+                    .collect();
+                Params::tapered(l, fs, &radii, ends, 0.0, 0.0, self.rho0, self.c0)
+            }
         }
         .map_err(RealTubeError::Tube)
     }
@@ -434,7 +462,7 @@ impl RealTube {
     pub fn ideal_partial(&self, l: f64, m: usize) -> Result<f64, RealTubeError> {
         match self.shape {
             Shape::Cylinder => Ok((2 * m - 1) as f64 * self.c0 / (4.0 * l)),
-            Shape::Cone => tube_resonance(&self.bare(l, End::Open)?, m)
+            Shape::Cone | Shape::Bell => tube_resonance(&self.bare(l, End::Open)?, m)
                 .map(|(f, _)| f)
                 .ok_or(RealTubeError::Overdamped),
         }

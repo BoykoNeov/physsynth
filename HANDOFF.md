@@ -583,8 +583,10 @@ threads from here as the project matures; each bullet is a seed, not a spec.
   (2026-12-29, `docs/dev/wind-loss-plan.md`): both as passive branches with exact books, against
   Kirchhoff's and Levine & Schwinger's exact theory, and on both wind pages. **Cones and flares are done
   in the core** (2026-12-29, `docs/dev/cone-bore-plan.md`): any shape, stable to `λ = 1`, a cone's
-  interior exact there. Both wind pages offer a cone with its mouthpiece; no page shows a flare yet. Not modelled: a flanged end, tone holes, and the higher
-  modes of a wide tube.
+  interior exact there. Both wind pages offer a cone with its mouthpiece and a cylinder with a bell; the bell's page says up to
+  what frequency one pressure per cross-section holds, against the whole sound field
+  (`physsynth_analysis::flare`). Not modelled: a flanged or flared mouth's radiation, tone holes, and the
+  higher modes of a wide tube.
 
 ### C. Numerical-methods frontier
 

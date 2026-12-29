@@ -1259,7 +1259,7 @@ pub struct NewtonReport {
     pub iters: usize,
     /// Whether the step is solved: the residual met the bar, or stopped at rounding above it.
     pub converged: bool,
-    /// Solved, but above the bar: rounding alone leaves as much in the residual ([`rounding_floor`]).
+    /// Solved, but above the bar: rounding alone leaves as much in the residual (`rounding_floor`).
     pub at_rounding: bool,
     /// `max|r|` at exit — the warning quotes it.
     pub residual: f64,
@@ -1292,7 +1292,7 @@ pub struct NewtonReport {
 ///
 /// **And it can ask for less than rounding leaves**, which grows as `lam_long^2`. When no step along
 /// the Newton direction lowers the residual, it is at its floor or stuck on the way; a residual under
-/// [`rounding_floor`] is the first, and the solve stops there, solved. Nothing else changes: a step
+/// `rounding_floor` is the first, and the solve stops there, solved. Nothing else changes: a step
 /// that meets the bar meets it as before.
 ///
 /// **Uniqueness is deliberately not gated** (the [`crate::bow::BowedString`] and model #9

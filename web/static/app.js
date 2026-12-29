@@ -724,16 +724,20 @@ function realTube() {
     && (musicalOn(m) || $("wind-losses").value === "real");
 }
 
-// Whether that tube is a cone. Its width is the narrow end's and stops at 20 mm (the server's limit):
-// it opens to 3.5 times that.
-const CONE_RATIO = 3.5;
-function coneTube() {
-  return realTube() && $("wind-shape").value === "cone";
+// That tube's shape. A cone's or a bell's width is the narrow end's and stops at 20 mm (the server's
+// limits): they open to 3.5 and 3 times that. `note` is the ideal first partial, in c₀/L.
+const TUBE_SHAPES = {
+  cylinder: { ratio: 1, note: 0.25 },
+  cone: { ratio: 3.5, note: 0.405 },
+  bell: { ratio: 3, note: 0.283 },
+};
+function tubeShape() {
+  return realTube() ? $("wind-shape").value : "cylinder";
 }
 function limitTubeWidth() {
   const inp = sliders.width_mm;
   if (!inp) return;
-  inp.max = String(coneTube() ? 20 : homeOf.width_mm.max);
+  inp.max = String(tubeShape() !== "cylinder" ? 20 : homeOf.width_mm.max);
   setSlider("width_mm", +inp.value);
 }
 
@@ -1191,14 +1195,14 @@ function updateLambdaHint() {
     // — which is the number that actually bites: fs = c₀N/L, so N buys the sample rate as well as
     // the grid and cost per second of audio goes as N².
     // Musical: the L slider is hidden and the pitch sets the tube, a little under c₀/4f₀.
-    // A cone's first partial is 0.405 c₀/L, not 0.25.
-    const cone = coneTube(), note = cone ? 0.405 : 0.25;
+    const shape = tubeShape(), note = TUBE_SHAPES[shape].note;
     const N = param("N"), L = musicalOn(m) ? note * 343 / param("f0") : param("L");
     hint.textContent = `λ = 1 (pinned, dispersionless) → fs = c₀N/L ${musicalOn(m) ? "≈" : "="} `
       + `${fmt(343 * N / L)} Hz. N `
       + `buys the SAMPLE RATE too, so cost per second of audio ~ N². One transit = L/c₀ = `
       + `${(1e3 * L / 343).toFixed(2)} ms, `
-      + (cone ? "two fifths of the period of f₁." : "four times shorter than the period of f₁.");
+      + { cylinder: "four times shorter than the period of f₁.", cone: "two fifths of the period of f₁.",
+          bell: "a little over a quarter of the period of f₁." }[shape];
     hint.style.color = "var(--muted)";
   } else if (m === "reed") {
     // The bore's explicit λ = 1 step with the reed's own leapfrog at the mouth, which needs
@@ -1208,8 +1212,8 @@ function updateLambdaHint() {
     const N = param("N"), wr = 2 * Math.PI * param("f_reed");
     if (musicalOn(m)) {
       hint.textContent = `λ = 1 (pinned, explicit) → fs = c₀N/L on the tube the search finds, `
-        + ``
-        + (coneTube() ? `longer than a cylinder's c₀/4f₀. The `
+        + (tubeShape() === "cone" ? `longer than a cylinder's c₀/4f₀. The `
+           : tubeShape() === "bell" ? `about a cylinder's c₀/4f₀. The `
            : `shorter than c₀/4f₀, so fs > 4·N·f₀ = ${fmt(Math.round(4 * N * param("f0")))} Hz. The `)
         + `reed's own vibration needs wr·k < 2 on every tube tried; a refusal names the N.`;
       hint.style.color = "var(--muted)";
@@ -1552,9 +1556,12 @@ function updateLambdaHint() {
     if (m !== "bore" && m !== "reed") {
       boreHint.textContent = "";
     } else if (realTube()) {
-      // Radiation and the model's limit are the open end's, and a cone's is wider.
-      const cone = coneTube(), a = param("width_mm") / 2000 * (cone ? CONE_RATIO : 1);
-      boreHint.textContent = (cone
+      // Radiation and the model's limit are the open end's, and a cone's or a bell's is wider.
+      const shape = tubeShape(), a = param("width_mm") / 2000 * TUBE_SHAPES[shape].ratio;
+      boreHint.textContent = (shape === "bell"
+        ? `The last quarter of the tube is a bell, open to ${(2000 * a).toFixed(0)} mm. Low notes turn back `
+          + `inside it and high ones pass out through it. `
+        : shape === "cone"
         ? `A cone sounds the even harmonics too, and an octave up when blown hard. The width is its `
           + `narrow end's; it opens to ${(2000 * a).toFixed(0)} mm. Its proportions are set for you, and it `
           + `always starts with a short straight mouthpiece that keeps its partials in tune. `
@@ -1564,8 +1571,10 @@ function updateLambdaHint() {
           ? ". The ideal open end is a perfect mirror, so only the walls take sound."
           : `, and the open end lets high notes out. It also makes the tube act `
             + `${(612.7 * a).toFixed(1)} mm longer.`)
-        + ` A wider tube rings longer in its low partials. The model holds up to `
-        + `${(3.83 * 343 / (2 * Math.PI * a) / 1000).toFixed(0)} kHz at this width.`;
+        + ` A wider tube rings longer in its low partials. `
+        + (shape === "bell"
+          ? "How high the bell is to be trusted is said with each render."
+          : `The model holds up to ${(3.83 * 343 / (2 * Math.PI * a) / 1000).toFixed(0)} kHz at this width.`);
       boreHint.style.color = "var(--muted)";
     } else if (domainSel.value === "open") {
       boreHint.textContent = "ideal open end: pressure-release, r = −1. A perfect mirror — nothing "
@@ -1870,7 +1879,7 @@ function gatherParams() {
   if ((modelSel.value === "bore" || modelSel.value === "reed") && controlsSel) {
     p.controls = controlsSel.value;
     p.losses = realTube() ? "real" : "flat";
-    if (coneTube()) p.shape = "cone";
+    if (tubeShape() !== "cylinder") p.shape = tubeShape();
   }
   for (const k in sliders) p[k] = +sliders[k].value * (scaleOf[k] || 1);
   if (nonlinearChk) p.nonlinear = nonlinearChk.checked;
@@ -3038,7 +3047,7 @@ function drawBore(idx) {
   const py = (p) => midY - p * sy;
   const base = idx * width;
   const xL = px(0), xR = px(width - 1);
-  // A cone is drawn with its own outline; the pressure keeps one scale along it, so the narrow end's
+  // A cone or a bell is drawn with its own outline; the pressure keeps one scale along it, so the narrow end's
   // larger swing is seen spilling past the walls there.
   const shape = payload && payload.meta && payload.meta.shape;
   const half = (i) => (shape ? wall * shape.outline[i] : wall);
@@ -4514,7 +4523,7 @@ function drawReedSignature() {
     lines.push(shape.note);
     if (shape.jumped) {
       lines.push(`⚠ blown this hard it jumps off its lowest note to ${payload.meta.f1.toFixed(1)} Hz, a `
-        + `higher partial. That is what a cone does; blow more gently for the low note.`);
+        + `higher partial${shape.kind === "cone" ? ". That is what a cone does" : ""}; blow more gently for the low note.`);
     }
   }
   lines.push(
@@ -4528,12 +4537,12 @@ function drawReedSignature() {
     lines.push(
       `pitch is the AIR COLUMN's: f_reed +${pit.reed_change_pct}% buys only ` +
       `${pit.pitch_change_pct > 0 ? "+" : ""}${pit.pitch_change_pct}% of pitch ` +
-      `(${pit.cents[0]} → ${pit.cents[1]} cents vs ${shape ? "the ideal cone" : "c/4L"}; a stiffer reed lands closer — ` +
+      `(${pit.cents[0]} → ${pit.cents[1]} cents vs ${shape ? `the ideal ${shape.kind}` : "c/4L"}; a stiffer reed lands closer — ` +
       `its compliance is an end correction)`);
   }
   if (sp && sp.applies) {
     lines.push(
-      `${shape ? "a cone sounds the even harmonics too" : "odd harmonics"}: f₁/2f₁ = ${sp.odd_even}  ·  3f₁/2f₁ = ${sp.third_second}  ·  ` +
+      `${shape && shape.kind === "cone" ? "a cone sounds the even harmonics too" : "odd harmonics"}: f₁/2f₁ = ${sp.odd_even}  ·  3f₁/2f₁ = ${sp.third_second}  ·  ` +
       `crest ${sp.crest} (1.0 = a perfect square wave)`);
     const bt = payload.meta.beating;
     if (bt && bt.beats) {

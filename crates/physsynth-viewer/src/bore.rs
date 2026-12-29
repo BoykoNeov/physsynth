@@ -366,8 +366,9 @@ fn ring_block(tube: &RealTube, l: f64, fs: f64, pickup: &[f64]) -> Result<Value,
     let first = wind::partial(tube, l, 1)?.map_or(C0_AIR / (4.0 * l), |(f, _)| f);
     // The window's skirts must end short of the next partial: three periods of the first on a
     // cylinder, whose partials stand two of it apart, and six on a cone, where they stand one apart.
+    // A bell's stand 1.6 apart at the closest, and three still reads them to 0.3%.
     let periods = match tube.shape {
-        Shape::Cylinder => 3.0,
+        Shape::Cylinder | Shape::Bell => 3.0,
         Shape::Cone => 6.0,
     };
     let width = ((periods * fs / first) as usize).max(8);
@@ -454,8 +455,8 @@ fn dispersion_block(l: f64) -> Result<Value, Refusal> {
 /// `_bore_signature_block`: odd harmonics only, and the partials against BOTH oracles.
 fn signature_block(pickup: &[f64], fs: f64, info: &Info) -> Result<Value, Refusal> {
     let n_partials = 5;
-    let cone = info.real.filter(|t| t.shape == Shape::Cone);
-    let cont: Vec<f64> = match &cone {
+    let shaped = info.real.filter(|t| t.shape != Shape::Cylinder);
+    let cont: Vec<f64> = match &shaped {
         Some(tube) => (1..=n_partials)
             .map(|m| wind::ideal_partial(tube, info.l, m))
             .collect::<Result<_, _>>()?,
@@ -510,8 +511,9 @@ fn signature_block(pickup: &[f64], fs: f64, info: &Info) -> Result<Value, Refusa
         "kind": "bore",
         "f1": num(round_nd(f1, 3)),
         "applies": info.resonant,
-        // A cone sounds the even harmonics too, so the odd ones have nothing to dominate.
-        "odd_even": if cone.is_some() { Value::Null } else { json!({
+        // A cone sounds the even harmonics too, so the odd ones have nothing to dominate, and a bell's
+        // high partials are no harmonics at all.
+        "odd_even": if shaped.is_some() { Value::Null } else { json!({
             "ratio": num(ratio), "gate": num(BORE_ODD_EVEN_GATE),
             "pass": ratio > BORE_ODD_EVEN_GATE,
         }) },

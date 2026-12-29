@@ -4,7 +4,7 @@ Every wind sound so far is a clarinet's: a cylinder closed at the reed, sounding
 overblowing at the twelfth. A saxophone or an oboe is a cone, sounds them all and overblows at the
 octave. The human chose this direction on 2026-12-29, cones first, then a flared bell.
 
-**Status: the core (§4) and the pages (§7) are DONE 2026-12-29.** The flared bell is next (§8).
+**Status: DONE 2026-12-29** — the core (§4), the cone on the pages (§7) and the bell (§8).
 
 ---
 
@@ -150,7 +150,53 @@ flagged; the note looked for beside the first partial after a jump; the ideal le
 centred on `c0/4L`, which it only searches around, two octaves each way. Two more survived until a
 bar was written for each: the step budget counted on a cylinder, and the page's pitch check listening at `c0/4L`.
 
-## 8. Next: the flared bell
+## 8. The flared bell (done 2026-12-29)
 
-It wants a frequency above which the page says the one-pressure theory is no longer to be trusted; that
-number has to be measured or cited first.
+The human's calls: a cylinder ending in a bell, not a flare from end to end, and the limit of the
+one-pressure theory measured first.
+
+**The ruler** is `physsynth_analysis::flare`: the whole sound field in a rigid flaring tube, over the
+modes of a disc (Pagneux, Amir and Kergomard, JASA 100, 1996). One mode is the bore's theory. Leaving
+modes out costs one over their number, so four and eight are extrapolated; that is within 0.6% of ten and twenty. The
+mouth is taken two ways, held at `p = 0` and running into an endless tube, and the larger error counts.
+
+**What it says** (`cargo run --release -p physsynth-analysis --example flare_probe`): the whole field
+puts every partial tried up to 4 kHz flat of the theory's. The error is there from the first partial and largest just above the bell's
+cutoff; it does not simply grow with frequency. It falls about as the square of width over length. Worst of
+partials 1 to 6, 8 and 12, in cents:
+
+| opens, over the last | 16 mm, 0.3 m | 16 mm, 0.6 m | 16 mm, 1.2 m | 20 mm, 0.6 m |
+|---|---|---|---|---|
+| 3 times, 0.15 | 24 | 5.4 | 1.4 | 8.3 |
+| **3 times, 0.25** (taken) | 16 | 4.2 | 1.1 | 6.6 |
+| 4 times, 0.1 | 46 | 19 | 4.4 | 37 |
+| 4 times, 0.2 | 57 | 12 | 3.1 | 18 |
+| 4 times, 0.3 | 42 | 8.0 | 2.0 | 12 |
+| 5 times, 0.2 | 72 | 21 | 5.5 | 32 |
+
+So the bell opens 3 times over the last quarter: a real clarinet's opens nearer 4, and there the theory is
+wrong by more than the 5 cents the pages warn at. Its ideal partials are 1 : 2.98 : 4.86 : 6.59 : 8.21. A reed
+on it held the lowest note at breath 0.4 to 0.8, 8 to 20 mm and 0.3 to 1.2 m, but for one silence
+(20 mm, 1.2 m, breath 0.4).
+
+**The page asks the ruler itself**, for each render's own tube, at up to sixteen partials, and names the
+last frequency within 5 cents, or says that even the lowest is not. No fitted rule. A tube with a bell may be 4 to
+20 mm wide. It is `shape: "bell"`, on real losses only, and `RealTube` builds it.
+
+**Not measured:** the open end. It is still a thin pipe's as wide as the mouth (Levine and Schwinger), and
+the air sees a flared lip.
+
+**Bars:** five in `flare.rs` (a spherical wave in a wide cone solves the equations; one mode against the
+closed form; the field's books; a corner at the throat; the shift against solved resonances), five in
+core's `tests/bell.rs`, six in the viewer's `tests/wind_musical.rs`. Browser cases `bore_bell`,
+`bore_bell_steep`, `reed_bell`.
+
+**Plants, each red:** the bell's share; an exponential for the `cosh`; its slope; the coupling transposed;
+an evanescent mode taken as travelling; no extrapolation; the resonance's slope from the straight part
+alone; the shift's sign; one mouth only; a looser limit; the whole tube for its straight part; the limit
+one partial on; the odd-harmonic verdict left on. Two survived until a bar was written: the tube's higher modes left out at the
+throat, and a reed on a bell looked for beside the tube's own note (29 cents out on a short tube with a soft reed).
+
+## 9. Next
+
+Not chosen. Nearest: tone holes, a lip reed for the bell, or the flared mouth's own radiation.

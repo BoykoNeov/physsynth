@@ -289,6 +289,19 @@ const CASES: &[(&str, &str)] = &[
         "reed_cone_hard",
         "model=reed&domain=radiating&losses=real&shape=cone&gamma=0.9",
     ),
+    // Bells (the same plan, §8): plucked, too steep for the page's theory, and the searched pitch.
+    (
+        "bore_bell",
+        "model=bore&domain=radiating&losses=real&shape=bell",
+    ),
+    (
+        "bore_bell_steep",
+        "model=bore&domain=radiating&losses=real&shape=bell&width_mm=20&L=0.25",
+    ),
+    (
+        "reed_bell",
+        "model=reed&domain=radiating&controls=musical&shape=bell",
+    ),
     ("body", "model=body"),
     ("platebody_free", "model=platebody&domain=free"),
     ("platebody_supported", "model=platebody&domain=supported"),
