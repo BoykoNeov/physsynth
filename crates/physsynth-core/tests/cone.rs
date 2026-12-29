@@ -10,7 +10,7 @@ use physsynth_core::bore::{Bore, End, ParamError, Params};
 use physsynth_core::open_end::{BRANCHES, CONDUCTANCE};
 use physsynth_core::reed::{self, ReedBore};
 use physsynth_core::wall_loss::{WallAir, AIR, THERMAL, VISCOUS};
-use physsynth_core::wind_tuning::tube_resonance;
+use physsynth_core::wind_tuning::{tube_resonance, RealTube, Shape, CONE_RATIO};
 use std::f64::consts::PI;
 
 /// A gas unlike air in every number.
@@ -224,13 +224,13 @@ fn every_shape_conserves_its_energy_up_to_lambda_one() {
     }
 }
 
-type Shape = (Box<dyn Fn(f64) -> f64>, Box<dyn Fn(usize) -> f64>);
+type Profile = (Box<dyn Fn(f64) -> f64>, Box<dyn Fn(usize) -> f64>);
 
 /// The partials of each shape with a closed form, in cents off it, and their convergence.
 #[test]
 fn the_partials_are_the_exact_ones_and_close_in_at_second_order() {
     let (l, c0) = (0.6, 351.0);
-    let shapes: [Shape; 4] = [
+    let shapes: [Profile; 4] = [
         (
             Box::new(|x| 0.006 + 0.03 * x),
             Box::new(move |m| horn::cone(l, 0.006, 0.024, c0, m)),
@@ -544,6 +544,126 @@ fn a_reed_on_a_cone_needs_a_mouthpiece_to_sound_its_fundamental() {
     assert!(b[1] / b[0] > 2.2 && w[1] / w[0] < 2.1);
     assert!(cents(note_w, w[0]).abs() < 60.0);
     assert!(cents(note_b, b[1]).abs() < 60.0);
+}
+
+/// The pages' cone (plan §7): off its defaults in width, grid, gas and length.
+const PAGE_CONE: RealTube = RealTube {
+    shape: Shape::Cone,
+    radius: 0.0067,
+    n: 150,
+    end: End::Unflanged,
+    rho0: 0.9,
+    c0: 371.0,
+    air: GAS,
+};
+
+/// Partial `m` of a cylinder of length `neck` running into a cone of length `cone`, both exact: the
+/// pressure `cos kx` and `sin(k (L - x)) / r` meet with the same slope.
+fn necked_cone(neck: f64, cone: f64, ratio: f64, c0: f64, m: usize) -> f64 {
+    let taper = (ratio - 1.0) / cone;
+    let miss = |k: f64| {
+        (k * cone).cos() * k * (k * neck).cos()
+            + (k * cone).sin() * (taper * (k * neck).cos() - k * (k * neck).sin())
+    };
+    let step = 0.01 / (neck + cone);
+    let mut found = 0;
+    let mut k = step;
+    loop {
+        if (miss(k) > 0.0) != (miss(k + step) > 0.0) {
+            found += 1;
+            if found == m {
+                break;
+            }
+        }
+        k += step;
+    }
+    let (mut lo, mut hi, rising) = (k, k + step, miss(k) < 0.0);
+    for _ in 0..80 {
+        let mid = 0.5 * (lo + hi);
+        if (miss(mid) < 0.0) == rising {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    c0 * lo / (2.0 * PI)
+}
+
+#[test]
+fn the_pages_cone_has_the_shape_it_says() {
+    let l = 0.83;
+    let p = PAGE_CONE.at(l).unwrap();
+    assert!(p.walls.is_some() && p.bc_right == End::Unflanged);
+    assert!((p.r_node[0] - 0.0067).abs() < 1e-15 && (p.radius - 3.5 * 0.0067).abs() < 1e-15);
+    assert_eq!((CONE_RATIO, PAGE_CONE.open_radius()), (3.5, p.radius));
+    // The mouthpiece holds what the cone would have gone on to hold, had it come to its point.
+    let neck = PAGE_CONE.mouthpiece() * l;
+    let slope = 2.5 * 0.0067 / (l - neck);
+    let tip = PI / 3.0 * 0.0067f64.powi(2) * (0.0067 / slope);
+    assert!((PI * 0.0067f64.powi(2) * neck / tip - 1.0).abs() < 1e-12);
+    for (i, r) in p.r_node.iter().enumerate() {
+        let x = l * i as f64 / 150.0;
+        let want = 0.0067 + slope * (x - neck).max(0.0);
+        assert!((r - want).abs() < 1e-14, "node {i}: {r} vs {want}");
+    }
+    let straight = RealTube {
+        shape: Shape::Cylinder,
+        ..PAGE_CONE
+    };
+    assert_eq!(
+        (straight.mouthpiece(), straight.open_radius()),
+        (0.0, 0.0067)
+    );
+    assert!(straight.at(l).unwrap().is_cylinder());
+}
+
+#[test]
+fn the_pages_cone_sounds_nearly_every_harmonic() {
+    let l = 0.83;
+    let ratios = |f: [f64; 4]| f.map(|x| x / f[0]);
+    let ideal = [1, 2, 3, 4].map(|m| PAGE_CONE.ideal_partial(l, m).unwrap());
+    let neck = PAGE_CONE.mouthpiece() * l;
+    for (m, f) in ideal.iter().enumerate() {
+        let exact = necked_cone(neck, l - neck, 3.5, 371.0, m + 1);
+        let cents = 1200.0 * (f / exact).log2();
+        println!("partial {}: {f:.3} Hz, {cents:+.4} cents off", m + 1);
+        assert!(cents.abs() < 0.1, "partial {}: {cents}", m + 1);
+        // Exactly as 1 / l: what lets a pitch search start from one tube's note.
+        let far = PAGE_CONE.ideal_partial(3.0 * l, m + 1).unwrap();
+        assert!((3.0 * far / f - 1.0).abs() < 1e-10);
+    }
+    let bare = [1, 2, 3, 4].map(|m| horn::cone(l, 1.0, 3.5, 371.0, m));
+    println!("{:.3?} bare {:.3?}", ratios(ideal), ratios(bare));
+    let (with, without) = (ratios(ideal), ratios(bare));
+    assert!(with[1] < 2.035 && with[2] < 3.15 && with[3] < 4.34);
+    assert!(without[1] > 2.15);
+    // A cylinder's are the closed form it always had.
+    let straight = RealTube {
+        shape: Shape::Cylinder,
+        ..PAGE_CONE
+    };
+    assert_eq!(straight.ideal_partial(l, 3), Ok(5.0 * 371.0 / (4.0 * l)));
+}
+
+#[test]
+fn the_tuned_cone_sounds_its_pitch() {
+    for (tube, f0) in [
+        (PAGE_CONE, 233.0),
+        (
+            RealTube {
+                end: End::Open,
+                ..PAGE_CONE
+            },
+            91.0,
+        ),
+    ] {
+        let l = tube.length_for(f0).unwrap();
+        let (f, _) = tube_resonance(&tube.at(l).unwrap(), 1).unwrap();
+        assert!((f / f0 - 1.0).abs() < 1e-11, "{f} for {f0}");
+        // Over half as long again as a cylinder, and shorter than the ideal cone at this pitch.
+        assert!(l > 1.5 * 371.0 / (4.0 * f0));
+        assert!(tube.ideal_partial(l, 1).unwrap() > 1.001 * f0);
+    }
 }
 
 #[test]

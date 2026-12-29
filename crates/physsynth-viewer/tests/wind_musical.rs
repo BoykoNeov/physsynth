@@ -477,3 +477,176 @@ fn a_grid_too_coarse_for_the_reed_names_the_n_that_plays() {
         "{msg}"
     );
 }
+
+// -- the cone (`docs/dev/cone-bore-plan.md` §7) ------------------------------------------------
+
+/// The cone's ideal first three partials times its length, over `c0`: core's `tests/cone.rs` holds
+/// them against the closed form of a cylinder running into a cone.
+const CONE_NOTES: [f64; 3] = [0.4054, 0.8233, 1.2733];
+
+#[test]
+fn a_request_for_a_cylinder_is_the_page_as_it_was() {
+    for page in [
+        bore(json!({})),
+        reed(json!({"controls": "physical", "losses": "real", "L": 0.6})),
+    ] {
+        let mut named = page.clone();
+        named["shape"] = json!("cylinder");
+        let payload = ok(&page);
+        assert_eq!(payload, ok(&named));
+        assert!(payload["meta"].get("shape").is_none());
+    }
+}
+
+#[test]
+fn the_plucked_cone_sounds_its_own_partials_and_says_it_has_a_mouthpiece() {
+    let p = json!({"controls": "physical", "losses": "real", "shape": "cone", "L": 0.7,
+        "width_mm": 11.0, "audio_duration": 1.0});
+    let payload = ok(&bore(p));
+    let meta = &payload["meta"];
+    let part = &meta["spectrum"]["partials"];
+    for (i, note) in CONE_NOTES.iter().enumerate() {
+        let ideal = note * C0 / 0.7;
+        assert!((f(&part["continuum"][i]) / ideal - 1.0).abs() < 1e-3);
+        let heard = f(&part["measured"][i]);
+        let off = 1200.0 * (heard / f(&meta["ring"]["partials"][i]["f"])).log2();
+        assert!(off.abs() < 1.5, "partial {}: {off} cents", i + 1);
+        // The losses pull it flat of the ideal cone, not of a cylinder half as high.
+        let flat = f(&meta["ring"]["partials"][i]["cents"]);
+        assert!((1200.0 * (heard / ideal).log2() - flat).abs() < 3.0);
+        assert!((-90.0..-10.0).contains(&flat), "{flat}");
+        let (want, got) = (
+            f(&meta["ring"]["partials"][i]["t60"]),
+            f(&meta["ring"]["partials"][i]["measured_t60"]),
+        );
+        assert!((got / want - 1.0).abs() < 0.03, "{got} vs {want}");
+    }
+    assert_eq!(meta["spectrum"]["odd_even"], Value::Null);
+    assert_eq!(meta["dispersion"], Value::Null);
+    let shape = &meta["shape"];
+    assert!((f(&shape["open_mm"]) - 38.5).abs() < 1e-9);
+    let mouthpiece = f(&shape["mouthpiece_mm"]);
+    assert!((mouthpiece - 700.0 / 8.5).abs() < 1e-9, "{mouthpiece}");
+    assert!(shape["note"]
+        .as_str()
+        .unwrap()
+        .contains("82 mm are a straight mouthpiece"));
+    let outline: Vec<f64> = shape["outline"].as_array().unwrap().iter().map(f).collect();
+    assert_eq!(
+        outline.len(),
+        payload["grid"]["x"].as_array().unwrap().len()
+    );
+    assert!((outline[0] - 1.0 / 3.5).abs() < 1e-4 && outline[outline.len() - 1] == 1.0);
+    assert_eq!(payload["energy"]["lossless"]["pass"], true);
+}
+
+#[test]
+fn the_musical_cone_plays_its_pitch() {
+    for (domain, f0) in [("radiating", 200.0), ("open", 311.1)] {
+        let p = json!({"shape": "cone", "domain": domain, "f0": f0, "audio_duration": 1.0});
+        let payload = ok(&bore(p));
+        let heard = f(&payload["meta"]["spectrum"]["partials"]["measured"][0]);
+        assert!((1200.0 * (heard / f0).log2()).abs() < 1.0, "{heard}");
+        let l = f(&payload["tuning"]["L"]);
+        // What the message says the losses shorten it by.
+        let short = 1e3 * (CONE_NOTES[0] * C0 / f0 - l);
+        let msg = payload["tuning"]["message"].as_str().unwrap();
+        let said: f64 = msg[msg.find("tube is ").unwrap() + 8..msg.find(" mm shorter").unwrap()]
+            .parse()
+            .unwrap();
+        assert!((said - short).abs() < 0.3, "{short}: {msg}");
+        assert!(short > 1.0);
+    }
+}
+
+/// The reed's search on a cone, heard by the other ear, and on the harmonics a cylinder lacks.
+#[test]
+fn the_musical_reed_plays_its_pitch_on_a_cone() {
+    let even = |shape: &str| {
+        let p = json!({"shape": shape, "f0": 233.08, "gamma": 0.5, "width_mm": 14.0});
+        let payload = ok(&reed(p));
+        let t = &payload["tuning"];
+        assert_eq!(t["render_played"], t["played"], "{t}");
+        assert_eq!(payload["energy"]["balance"]["measured"]["pass"], true);
+        let audio: Vec<f64> = decode_f32(payload["audio"]["b64"].as_str().unwrap())
+            .into_iter()
+            .map(f64::from)
+            .collect();
+        let tail = &audio[(0.6 * audio.len() as f64) as usize..];
+        let heard = fourier_peak(tail, f(&payload["audio"]["fs"]), 233.08);
+        assert!((1200.0 * (heard / 233.08).log2()).abs() < 1.0, "{heard}");
+        if shape == "cone" {
+            assert_eq!(payload["meta"]["shape"]["jumped"], false);
+            // Every length and note above is the cone's own, not `c0 / 4L`.
+            let own = f(&t["tube_note"]) * f(&t["L"]) / C0;
+            assert!((0.38..CONE_NOTES[0]).contains(&own), "{own}");
+        }
+        f(&payload["meta"]["spectrum"]["odd_even"])
+    };
+    let (cylinder, cone) = (even("cylinder"), even("cone"));
+    assert!(cone < 5.0 && cylinder > 5.0 * cone, "{cylinder} vs {cone}");
+}
+
+/// Blown hard a cone jumps an octave: the physics page says so and names what it hears, the musical
+/// one refuses.
+#[test]
+fn a_cone_blown_hard_jumps_and_the_page_says_so() {
+    let hard = json!({"controls": "physical", "losses": "real", "shape": "cone", "L": 0.6,
+        "gamma": 0.8, "f_reed": 2500.0, "q_reed": 4.0, "width_mm": 16.0});
+    let payload = ok(&reed(hard.clone()));
+    assert_eq!(payload["meta"]["shape"]["jumped"], true);
+    let named = f(&payload["meta"]["f1"]) * 0.6 / C0;
+    assert!((named / CONE_NOTES[1] - 1.0).abs() < 0.08, "{named}");
+    let mut gentle = hard.clone();
+    gentle["gamma"] = json!(0.5);
+    let payload = ok(&reed(gentle));
+    assert_eq!(payload["meta"]["shape"]["jumped"], false);
+    let named = f(&payload["meta"]["f1"]) * 0.6 / C0;
+    assert!((named / CONE_NOTES[0] - 1.0).abs() < 0.05, "{named}");
+    // The pitch check in its own small runs listens at the cone's first partial, not at `c0 / 4L`.
+    let sweep = &payload["meta"]["sweep"];
+    let own = f(&sweep["f1"]) * 0.6 / C0;
+    assert!((own / CONE_NOTES[0] - 1.0).abs() < 1e-3, "{own}");
+    for cents in sweep["pitch"]["cents"].as_array().unwrap() {
+        assert!(f(cents).abs() < 100.0, "{cents}");
+    }
+    let mut musical = hard;
+    musical["controls"] = json!("musical");
+    let msg = refusal(&reed(musical));
+    assert!(
+        msg.contains("its second register") && msg.contains("blow more gently"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn a_cone_the_page_does_not_have_is_refused() {
+    for model in ["bore", "reed"] {
+        let with = |over: Value| {
+            let mut p = bore(json!({"model": model, "shape": "cone", "f0": 233.0}));
+            common::merge(&mut p, over);
+            refusal(&p)
+        };
+        let msg = with(json!({"width_mm": 20.5}));
+        assert!(msg.contains("[4.0, 20.0] mm for a cone"), "{msg}");
+        let msg = with(json!({"controls": "physical"}));
+        assert!(msg.contains("a cone needs real losses"), "{msg}");
+        let msg = with(json!({"shape": "flute"}));
+        assert!(msg.contains("shape must be 'cylinder' or 'cone'"), "{msg}");
+    }
+    // The step budget is counted on the cone, whose tube is over half as long again.
+    let msg = refusal(&reed(
+        json!({"shape": "cone", "f0": 700.0, "N": 256, "audio_duration": 1.0}),
+    ));
+    assert!(
+        msg.contains("must stay below 475.") && msg.contains("0.199 m"),
+        "{msg}"
+    );
+    // Between the cylinder's limit (293 Hz here) and the cone's (475 Hz) a cone still plays.
+    let p = json!({"shape": "cone", "f0": 330.0, "N": 256, "gamma": 0.5, "audio_duration": 1.0});
+    assert!(
+        refusal(&reed(json!({"f0": 330.0, "N": 256, "audio_duration": 1.0})))
+            .contains("below 293.0 Hz")
+    );
+    ok(&reed(p));
+}

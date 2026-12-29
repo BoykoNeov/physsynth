@@ -724,6 +724,19 @@ function realTube() {
     && (musicalOn(m) || $("wind-losses").value === "real");
 }
 
+// Whether that tube is a cone. Its width is the narrow end's and stops at 20 mm (the server's limit):
+// it opens to 3.5 times that.
+const CONE_RATIO = 3.5;
+function coneTube() {
+  return realTube() && $("wind-shape").value === "cone";
+}
+function limitTubeWidth() {
+  const inp = sliders.width_mm;
+  if (!inp) return;
+  inp.max = String(coneTube() ? 20 : homeOf.width_mm.max);
+  setSlider("width_mm", +inp.value);
+}
+
 // Show or hide one slider's row by its parameter name.
 function showParam(name, show) {
   const row = document.querySelector(`.slider[data-param="${name}"]`);
@@ -992,6 +1005,8 @@ function updateVisibility() {
   showParam("width_mm", realTube());
   if (wind) showParam("bell_ratio_exp", !realTube() && domainSel.value === "radiating");
   $("wind-losses-field").hidden = !wind || musical;
+  $("wind-shape-field").hidden = !realTube();
+  limitTubeWidth();
   $("coupled-detune-field").hidden = !(coupledMusical && m === "sympathetic"
                                        && domainSel.value !== "normal");
   $("coupled-sweep-field").hidden = !(coupledMusical && m === "radbody");
@@ -1176,11 +1191,14 @@ function updateLambdaHint() {
     // — which is the number that actually bites: fs = c₀N/L, so N buys the sample rate as well as
     // the grid and cost per second of audio goes as N².
     // Musical: the L slider is hidden and the pitch sets the tube, a little under c₀/4f₀.
-    const N = param("N"), L = musicalOn(m) ? 343 / (4 * param("f0")) : param("L");
+    // A cone's first partial is 0.405 c₀/L, not 0.25.
+    const cone = coneTube(), note = cone ? 0.405 : 0.25;
+    const N = param("N"), L = musicalOn(m) ? note * 343 / param("f0") : param("L");
     hint.textContent = `λ = 1 (pinned, dispersionless) → fs = c₀N/L ${musicalOn(m) ? "≈" : "="} `
       + `${fmt(343 * N / L)} Hz. N `
       + `buys the SAMPLE RATE too, so cost per second of audio ~ N². One transit = L/c₀ = `
-      + `${(1e3 * L / 343).toFixed(2)} ms, four times shorter than the period of f₁.`;
+      + `${(1e3 * L / 343).toFixed(2)} ms, `
+      + (cone ? "two fifths of the period of f₁." : "four times shorter than the period of f₁.");
     hint.style.color = "var(--muted)";
   } else if (m === "reed") {
     // The bore's explicit λ = 1 step with the reed's own leapfrog at the mouth, which needs
@@ -1190,7 +1208,9 @@ function updateLambdaHint() {
     const N = param("N"), wr = 2 * Math.PI * param("f_reed");
     if (musicalOn(m)) {
       hint.textContent = `λ = 1 (pinned, explicit) → fs = c₀N/L on the tube the search finds, `
-        + `shorter than c₀/4f₀, so fs > 4·N·f₀ = ${fmt(Math.round(4 * N * param("f0")))} Hz. The `
+        + ``
+        + (coneTube() ? `longer than a cylinder's c₀/4f₀. The `
+           : `shorter than c₀/4f₀, so fs > 4·N·f₀ = ${fmt(Math.round(4 * N * param("f0")))} Hz. The `)
         + `reed's own vibration needs wr·k < 2 on every tube tried; a refusal names the N.`;
       hint.style.color = "var(--muted)";
     } else {
@@ -1532,8 +1552,13 @@ function updateLambdaHint() {
     if (m !== "bore" && m !== "reed") {
       boreHint.textContent = "";
     } else if (realTube()) {
-      const a = param("width_mm") / 2000;
-      boreHint.textContent = `Real losses: air rubs on the walls and loses heat to them, high notes `
+      // Radiation and the model's limit are the open end's, and a cone's is wider.
+      const cone = coneTube(), a = param("width_mm") / 2000 * (cone ? CONE_RATIO : 1);
+      boreHint.textContent = (cone
+        ? `A cone sounds the even harmonics too, and an octave up when blown hard. The width is its `
+          + `narrow end's; it opens to ${(2000 * a).toFixed(0)} mm. Its proportions are set for you, and it `
+          + `always starts with a short straight mouthpiece that keeps its partials in tune. `
+        : "") + `Real losses: air rubs on the walls and loses heat to them, high notes `
         + `fastest`
         + (domainSel.value === "open"
           ? ". The ideal open end is a perfect mirror, so only the walls take sound."
@@ -1779,7 +1804,7 @@ if (domainSel) domainSel.addEventListener("change", () => {
   scheduleAuto();
 });
 // The control set and the plate's and the drum's selects re-gate the panel and re-render.
-for (const sel of [controlsSel, $("wind-losses"), $("plate-material"), $("plate-set-by"), $("plate-grain"),
+for (const sel of [controlsSel, $("wind-losses"), $("wind-shape"), $("plate-material"), $("plate-set-by"), $("plate-grain"),
                    $("drum-head"), $("drum-set-by"), $("drumroom-walls"), $("string-material"),
                    $("coupled-ring"), $("coupled-split"), $("coupled-detune"), $("coupled-sweep")]) {
   if (sel) sel.addEventListener("change", () => {
@@ -1845,6 +1870,7 @@ function gatherParams() {
   if ((modelSel.value === "bore" || modelSel.value === "reed") && controlsSel) {
     p.controls = controlsSel.value;
     p.losses = realTube() ? "real" : "flat";
+    if (coneTube()) p.shape = "cone";
   }
   for (const k in sliders) p[k] = +sliders[k].value * (scaleOf[k] || 1);
   if (nonlinearChk) p.nonlinear = nonlinearChk.checked;
@@ -3012,12 +3038,19 @@ function drawBore(idx) {
   const py = (p) => midY - p * sy;
   const base = idx * width;
   const xL = px(0), xR = px(width - 1);
+  // A cone is drawn with its own outline; the pressure keeps one scale along it, so the narrow end's
+  // larger swing is seen spilling past the walls there.
+  const shape = payload && payload.meta && payload.meta.shape;
+  const half = (i) => (shape ? wall * shape.outline[i] : wall);
 
   g.strokeStyle = "#2a3340"; g.lineWidth = 1;
   g.beginPath(); g.moveTo(0, midY); g.lineTo(W, midY); g.stroke();
   g.strokeStyle = "#55647a"; g.lineWidth = 2.5;
   for (const s of [-1, 1]) {
-    g.beginPath(); g.moveTo(xL, midY + s * wall); g.lineTo(xR, midY + s * wall); g.stroke();
+    g.beginPath();
+    if (shape) for (let i = 0; i < width; i++) g.lineTo(px(i), midY + s * half(i));
+    else { g.moveTo(xL, midY + s * wall); g.lineTo(xR, midY + s * wall); }
+    g.stroke();
   }
 
   // The envelope: max|p(x)| over the WHOLE run, drawn as a static band. This is the only thing on
@@ -3060,7 +3093,7 @@ function drawBore(idx) {
   g.stroke();
 
   const glow = boreRad && idx < boreRad.length ? boreRad[idx] : 0;
-  drawBoreEnd(g, boreEnds[0], xL, midY, wall, -1, glow);
+  drawBoreEnd(g, boreEnds[0], xL, midY, half(0), -1, glow);
   drawBoreEnd(g, boreEnds[1], xR, midY, wall, +1, glow);
 
   g.fillStyle = "#8b98a8"; g.font = "11px system-ui, sans-serif";
@@ -3076,7 +3109,8 @@ function drawBore(idx) {
                            : `reed open ${gapPct}% of H₀ — watch the pressure STEP travel`,
                mL, 28);
   }
-  g.fillText(isReed ? "dashed: max|p| over the run — FLAT-TOPPED, because a square wave superposes "
+  g.fillText(shape ? "dashed: max|p| over the run. The line is pressure, not air inside the outline"
+    : isReed ? "dashed: max|p| over the run — FLAT-TOPPED, because a square wave superposes "
                     + "many harmonics and fills in every node but the boundary's"
                     : "dashed: max|p| over the whole run — the standing wave", mL, H - 8);
   if (isReed && reedOpen && reedOpen.length > 1) drawReedPane(g, W, H, mL);
@@ -4475,6 +4509,14 @@ function drawReedSignature() {
   g.fillText(spoke ? "the note SPEAKS" : "did not speak (too gentle — correct physics)", pad + 6, H - pad + 14);
   const pit = sw.pitch;
   const lines = [];
+  const shape = payload.meta.shape;
+  if (shape) {
+    lines.push(shape.note);
+    if (shape.jumped) {
+      lines.push(`⚠ blown this hard it jumps off its lowest note to ${payload.meta.f1.toFixed(1)} Hz, a `
+        + `higher partial. That is what a cone does; blow more gently for the low note.`);
+    }
+  }
   lines.push(
     `threshold brackets γ ∈ (${br[0] == null ? "?" : br[0].toFixed(3)}, ` +
     `${br[1] == null ? "?" : br[1].toFixed(3)}]  ·  Dalmont/Kergomard ⅓ = 0.333  ` +
@@ -4486,12 +4528,12 @@ function drawReedSignature() {
     lines.push(
       `pitch is the AIR COLUMN's: f_reed +${pit.reed_change_pct}% buys only ` +
       `${pit.pitch_change_pct > 0 ? "+" : ""}${pit.pitch_change_pct}% of pitch ` +
-      `(${pit.cents[0]} → ${pit.cents[1]} cents vs c/4L; a stiffer reed lands closer — ` +
+      `(${pit.cents[0]} → ${pit.cents[1]} cents vs ${shape ? "the ideal cone" : "c/4L"}; a stiffer reed lands closer — ` +
       `its compliance is an end correction)`);
   }
   if (sp && sp.applies) {
     lines.push(
-      `odd harmonics: f₁/2f₁ = ${sp.odd_even}  ·  3f₁/2f₁ = ${sp.third_second}  ·  ` +
+      `${shape ? "a cone sounds the even harmonics too" : "odd harmonics"}: f₁/2f₁ = ${sp.odd_even}  ·  3f₁/2f₁ = ${sp.third_second}  ·  ` +
       `crest ${sp.crest} (1.0 = a perfect square wave)`);
     const bt = payload.meta.beating;
     if (bt && bt.beats) {
@@ -6071,8 +6113,9 @@ function drawTubeRing() {
   g.fillStyle = "#ffcf5c"; g.fillText("measured", W - 72, top + 14);
   const lines = rows.map((q) => `${q.f.toFixed(1)} Hz rings ${q.t60.toFixed(3)} s`
     + (q.measured_t60 === null ? "" : ` (measured ${q.measured_t60.toFixed(3)})`)
-    + `, ${Math.abs(q.cents).toFixed(1)} cents ${q.cents < 0 ? "flat" : "sharp"} of the ideal tube`);
-  out.textContent = `${m.ring.width_mm.toFixed(1)} mm tube, time to fall 60 dB:\n${lines.join("\n")}\n`
+    + `, ${Math.abs(q.cents).toFixed(1)} cents ${q.cents < 0 ? "flat" : "sharp"} of the ideal tube`
+    + (m.shape ? `, ${(q.f / rows[0].f).toFixed(2)} × the first` : ""));
+  out.textContent = (m.shape ? `${m.shape.note}\n` : "") + `${m.ring.width_mm.toFixed(1)} mm tube, time to fall 60 dB:\n${lines.join("\n")}\n`
     + `over this render the walls took ${(100 * m.wall_frac).toFixed(1)}% of the sound and `
     + `${(100 * m.radiated_frac).toFixed(1)}% left the end`;
 }
@@ -6834,7 +6877,7 @@ function applyUrlParams(q) {
   if (c && controlsSel && [...controlsSel.options].some((o) => o.value === c)) controlsSel.value = c;
   for (const [key, id] of [["material", "plate-material"], ["set_by", setBySelId()],
                            ["grain", "plate-grain"], ["head", "drum-head"],
-                           ["losses", "wind-losses"], ["walls", "drumroom-walls"], ["string_material", "string-material"],
+                           ["losses", "wind-losses"], ["shape", "wind-shape"], ["walls", "drumroom-walls"], ["string_material", "string-material"],
                            ["split", "coupled-split"], ["detune_tuning", "coupled-detune"],
                            ["sweep_grid", "coupled-sweep"]]) {
     const v = q.get(key), sel = $(id);
@@ -6864,7 +6907,7 @@ function applyUrlSliders(q) {
     if (key === "model" || key === "domain" || key === "view") return;
     // The plate's selects, set by applyUrlParams; a value no option carries is reported, not
     // swallowed (the rule above, for a select).
-    const selId = { controls: "controls", losses: "wind-losses", material: "plate-material", set_by: setBySelId(),
+    const selId = { controls: "controls", losses: "wind-losses", shape: "wind-shape", material: "plate-material", set_by: setBySelId(),
                     grain: "plate-grain", head: "drum-head", walls: "drumroom-walls",
                     string_material: "string-material", split: "coupled-split",
                     detune_tuning: "coupled-detune", sweep_grid: "coupled-sweep" }[key];
@@ -6899,7 +6942,7 @@ function applyUrlSliders(q) {
 }
 
 // The page's other controls and what index.html opens them at, by request key.
-const SELECTS = [["losses", "wind-losses"], ["material", "plate-material"], ["grain", "plate-grain"], ["head", "drum-head"],
+const SELECTS = [["losses", "wind-losses"], ["shape", "wind-shape"], ["material", "plate-material"], ["grain", "plate-grain"], ["head", "drum-head"],
                  ["walls", "drumroom-walls"], ["string_material", "string-material"],
                  ["split", "coupled-split"], ["detune_tuning", "coupled-detune"],
                  ["sweep_grid", "coupled-sweep"]];
@@ -6923,6 +6966,7 @@ function loadQuery(q) {
   controlsSel.innerHTML = domainSel.innerHTML = "";   // so neither keeps the last page's choice
   applyUrlParams(q);
   applyModelRanges();
+  limitTubeWidth();
   applyUrlSliders(q);
   updateVisibility();
   updateLambdaHint();

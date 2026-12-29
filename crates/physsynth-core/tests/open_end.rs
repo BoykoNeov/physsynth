@@ -9,7 +9,7 @@ use physsynth_core::open_end::{BRANCHES, CONDUCTANCE};
 use physsynth_core::reed::{self, ReedBore};
 use physsynth_core::wall_loss::{WallAir, AIR};
 use physsynth_core::wind_tuning::{
-    bore_partial, bore_t60, tube_resonance, RealTube, RealTubeError,
+    bore_partial, bore_t60, tube_resonance, RealTube, RealTubeError, Shape,
 };
 use std::f64::consts::PI;
 
@@ -354,6 +354,7 @@ fn the_solver_meets_the_closed_forms() {
 #[test]
 fn the_tuned_tube_sounds_its_pitch() {
     let odd = RealTube {
+        shape: Shape::Cylinder,
         radius: 0.0061,
         n: 90,
         end: End::Unflanged,
@@ -362,6 +363,7 @@ fn the_tuned_tube_sounds_its_pitch() {
         air: GAS,
     };
     let home = RealTube {
+        shape: Shape::Cylinder,
         radius: 0.008,
         n: 128,
         end: End::Unflanged,

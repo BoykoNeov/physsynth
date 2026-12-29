@@ -335,10 +335,29 @@ impl std::fmt::Display for RealTubeError {
 
 impl std::error::Error for RealTubeError {}
 
+/// How wide a cone is at its open end, for one at the end it is blown from
+/// (`docs/dev/cone-bore-plan.md` §7): of the proportions a clarinet reed was tried on, the one whose
+/// lowest note it holds over the widest range of breath, length and width.
+pub const CONE_RATIO: f64 = 3.5;
+
+/// The shape of a [`RealTube`]. Both scale with the length, so a tube twice as long sounds the same
+/// partials an octave down, but for its losses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// As wide everywhere: odd harmonics only.
+    Cylinder,
+    /// A cone cut short to be blown, [`CONE_RATIO`] times as wide at the open end, behind a
+    /// mouthpiece: a straight stretch a third as long as the missing tip, which so holds the tip's
+    /// air. Without it the partials are 1 : 2.17 : 3.42 and the reed jumps off the first.
+    Cone,
+}
+
 /// The tube of a wind instrument with real losses, but for its length.
 #[derive(Debug, Clone, Copy)]
 pub struct RealTube {
-    /// Bore radius (m).
+    /// Cylinder, or cone with its mouthpiece.
+    pub shape: Shape,
+    /// Bore radius (m), at the closed end if the tube tapers.
     pub radius: f64,
     /// Segments; the sample rate follows from `lambda = 1`.
     pub n: usize,
@@ -353,22 +372,72 @@ pub struct RealTube {
 }
 
 impl RealTube {
+    /// The radius (m) at the open end.
+    pub fn open_radius(&self) -> f64 {
+        match self.shape {
+            Shape::Cylinder => self.radius,
+            Shape::Cone => CONE_RATIO * self.radius,
+        }
+    }
+
+    /// How much of the length is mouthpiece: none of a cylinder's.
+    pub fn mouthpiece(&self) -> f64 {
+        match self.shape {
+            Shape::Cylinder => 0.0,
+            // The tip is `1 / (CONE_RATIO - 1)` of the cone's length, and a cone holds the air of a
+            // cylinder a third as long.
+            Shape::Cone => {
+                let share = 1.0 / (3.0 * (CONE_RATIO - 1.0));
+                share / (1.0 + share)
+            }
+        }
+    }
+
+    /// The bore before its walls: shut on the left, `lambda = 1`.
+    fn bare(&self, l: f64, end: End) -> Result<Params, RealTubeError> {
+        let (fs, ends) = (self.c0 / (l / self.n as f64), Some((End::Closed, end)));
+        match self.shape {
+            Shape::Cylinder => Params::new(
+                l,
+                fs,
+                self.n,
+                self.radius,
+                ends,
+                0.0,
+                0.0,
+                self.rho0,
+                self.c0,
+            ),
+            Shape::Cone => {
+                let neck = self.mouthpiece();
+                let radii: Vec<f64> = (0..=self.n)
+                    .map(|i| {
+                        let along = (i as f64 / self.n as f64 - neck).max(0.0) / (1.0 - neck);
+                        self.radius * (1.0 + (CONE_RATIO - 1.0) * along)
+                    })
+                    .collect();
+                Params::tapered(l, fs, &radii, ends, 0.0, 0.0, self.rho0, self.c0)
+            }
+        }
+        .map_err(RealTubeError::Tube)
+    }
+
     /// The bore of length `l` (m) at `lambda = 1`: shut on the left, real walls.
     pub fn at(&self, l: f64) -> Result<Params, RealTubeError> {
-        Params::new(
-            l,
-            self.c0 / (l / self.n as f64),
-            self.n,
-            self.radius,
-            Some((End::Closed, self.end)),
-            0.0,
-            0.0,
-            self.rho0,
-            self.c0,
-        )
-        .map_err(RealTubeError::Tube)?
-        .with_walls(self.air)
-        .map_err(RealTubeError::Walls)
+        self.bare(l, self.end)?
+            .with_walls(self.air)
+            .map_err(RealTubeError::Walls)
+    }
+
+    /// Partial `m` (Hz) of the same shape with nothing lost and `p = 0` at its open end. It goes
+    /// exactly as `1 / l`.
+    pub fn ideal_partial(&self, l: f64, m: usize) -> Result<f64, RealTubeError> {
+        match self.shape {
+            Shape::Cylinder => Ok((2 * m - 1) as f64 * self.c0 / (4.0 * l)),
+            Shape::Cone => tube_resonance(&self.bare(l, End::Open)?, m)
+                .map(|(f, _)| f)
+                .ok_or(RealTubeError::Overdamped),
+        }
     }
 
     /// The length whose first partial sounds at `f0` (Hz), to rounding.

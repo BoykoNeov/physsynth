@@ -4,7 +4,7 @@ Every wind sound so far is a clarinet's: a cylinder closed at the reed, sounding
 overblowing at the twelfth. A saxophone or an oboe is a cone, sounds them all and overblows at the
 octave. The human chose this direction on 2026-12-29, cones first, then a flared bell.
 
-**Status: the core is DONE 2026-12-29** (§4). The pages are next, and wait on §6.
+**Status: the core (§4) and the pages (§7) are DONE 2026-12-29.** The flared bell is next (§8).
 
 ---
 
@@ -100,11 +100,57 @@ Real mouthpieces hold about the air of the missing tip. Given that much:
 It needs no new model: the mouthpiece is a wider stretch at the start of the same profile. Blown harder,
 a cone jumping to its second register is what the instrument does, but on a page it reads as a wrong note.
 
-## 6. Next, the pages — questions for the human
+## 6. What the human decided (2026-12-29)
 
-- **The control.** One switch on each wind page, *cylinder* or *cone*, with the cone's angle set for the
-  player? Or the angle as a control too?
-- **The mouthpiece.** Always there on a cone, sized to the missing tip, unnamed? Or a control?
+- **The control:** one switch, *cylinder* or *cone*, the cone's shape set for the player.
+- **The mouthpiece:** always there on a cone, with a line on the page that says so.
 
-Then the flared bell. It wants a frequency above which the page says the one-pressure theory is no
-longer to be trusted; that number has to be measured or cited first.
+## 7. The pages (done 2026-12-29)
+
+Request key `shape` (`"cylinder"`, absent = cylinder, or `"cone"`), on a tube with real losses only;
+a request without it answers exactly as before. `wind_tuning::Shape::Cone` is the geometry.
+
+**Fixed proportions, not a fixed angle**, so the shape stays the same while the pitch search changes the
+length, and its ideal partials go exactly as `1/L`. The width is the narrow end's: a clarinet reed
+on a narrow opening is pulled hundreds of cents flat, so a width set at the wide end would mostly be a
+control for that.
+
+**The mouthpiece** is a straight stretch as wide as the narrow end and a third as long as the missing
+tip, which is the tip's air exactly. It adds no step in the outline.
+
+**How far the cone opens** was measured, with this mouthpiece, at 8 to 22 mm, 0.3 to 1.2 m and breath
+0.4 to 0.9:
+
+| wide end over narrow | second, third partial over first | 16 mm, 0.6 m plays, at breath 0.4 / 0.51 / 0.6 / 0.7 |
+|---|---|---|
+| 2.5 | 2.11, 3.38 | 1st / 1st / 1st / 2nd |
+| **3.5** (taken) | 2.03, 3.14 | 1st / 1st / 1st / 2nd |
+| 4.5 | 2.01, 3.06 | 1st / 1st / 1st / 3rd |
+| 5.5 | 2.01, 3.03 | 1st / 2nd / 2nd / 3rd |
+
+At 3.5, tubes of 12 and 16 mm hold their lowest note at the page's default breath (0.51) at all three
+lengths; at 4.5 and 5.5 a short one does not.
+Without the mouthpiece the 3.5 cone's partials are 1 : 2.17 : 3.42.
+
+**Blown hard it jumps an octave.** The physics page says so and names the note it hears; the musical
+page refuses and says to blow more gently. The width stops at 20 mm (70 mm at the open end, where the
+plane wave is alone up to 6 kHz).
+
+**The ring-time window had to double.** A cone's partials stand one first partial apart, not two, and
+in the old window a neighbour put a measured ring time 5% off.
+
+**Bars:** three in core's `tests/cone.rs` (the geometry; the ideal partials against the closed form of
+a cylinder running into a cone, 0.05 cents; the tuned length) and six in the viewer's
+`tests/wind_musical.rs`. Browser cases `bore_cone`, `reed_cone`, `reed_cone_hard`.
+
+**Plants, each red:** the mouthpiece half as long as the tip; the cone's slope not steepened for it; the
+ideal partials taken with the real open end; the search started from a cylinder's note; the jump never
+flagged; the note looked for beside the first partial after a jump; the ideal length taken from
+`c0/4L`; the old ring-time window; the width limit. One survived, harmlessly: the note reader
+centred on `c0/4L`, which it only searches around, two octaves each way. Two more survived until a
+bar was written for each: the step budget counted on a cylinder, and the page's pitch check listening at `c0/4L`.
+
+## 8. Next: the flared bell
+
+It wants a frequency above which the page says the one-pressure theory is no longer to be trusted; that
+number has to be measured or cited first.

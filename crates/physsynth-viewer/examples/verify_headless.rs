@@ -275,6 +275,20 @@ const CASES: &[(&str, &str)] = &[
         "reed_musical_open",
         "model=reed&domain=open&controls=musical&f0=196",
     ),
+    // Cones (cone bore plan §7): the plucked tube, the searched pitch, and a reed blown off its
+    // lowest note.
+    (
+        "bore_cone",
+        "model=bore&domain=radiating&losses=real&shape=cone&width_mm=12",
+    ),
+    (
+        "reed_cone",
+        "model=reed&domain=radiating&controls=musical&shape=cone",
+    ),
+    (
+        "reed_cone_hard",
+        "model=reed&domain=radiating&losses=real&shape=cone&gamma=0.9",
+    ),
     ("body", "model=body"),
     ("platebody_free", "model=platebody&domain=free"),
     ("platebody_supported", "model=platebody&domain=supported"),
