@@ -23,7 +23,7 @@
 | 3 | An exact-equality assertion is a claim about every rounding and threshold on its path. First instance: NumPy's own transcendentals disagree with libm by an ulp on some CPUs, so a read-out asserted exactly across languages fails on one runner and passes on another. **Second instance 2026-09-06, no transcendental and no language boundary**: a scale-invariance asserted `== 0.0` held on Windows and read `3.52e-13` on Linux, because the physics is homogeneous of degree one and the *solver* is not — a 0/0 Taylor-branch threshold and a bracketed root find carry absolute scales | `airbox.mode_frequency`, four `pow`s, one `tan`, `exp`, `cos`/`sin`; `mallet.VkPlate` + `collision`'s scalar solve | **Both symptoms cleared** (2026-09-03, 2026-09-07 — the second after nineteen red runs on one test); the **rule** stays live and got wider (§3) |
 | 4 | The θ-scheme suppresses every discrete decay rate by `1/(1+θk²Q)`; "highs die faster" turns over past mode ~32 | `string_damped`, `string_stiff`, both plates | Accounted for; fix derived, not built — and the **payoff claim is FALSIFIED 2026-09-06**: the rate suppression and the scheme's *pitch* flattening are one factor and its square root, so a mode's decay is never audibly wrong before that same mode is most of a semitone flat, and the turnover never lands closer than **330 cents** from in tune over 90 realistic configurations. The observations all stand; "an audible payoff in the whole register" does not (§4) |
 | 5 | The von Kármán Picard iteration stops contracting at large amplitude / high strain / high `fs` — the gong-on-a-string, the gong in a room and grid coarsening all die there | `plate.VKPlate`, `connection`, `airbox` | Open, **narrowed 2026-09-06** — the `1/h⁴` mechanism is falsified, a third of the wall was the sweep cap, and Newton is **built** behind `couple_method` (default still Picard), the boundary is **mapped** (2–4× in amplitude; a root is a resolved *plate* only where the **deflection** is smooth), and the **gong on a string is no longer iteration-bound** — two of this row's three scenes were misfiled (one was never built), and the **wrapper block is gone 2026-09-06** — the room seam drives the model's own kernel against the loaded factorization, so the gong in a room runs under Newton too, and its wall moves ~1.6-1.9x in amplitude depending on the grid. **The default moved 2026-09-07** and it is a *fallback*, not a flip: `couple_method="auto"` runs the sweeps and re-solves with Newton only where they fail, so a converging step is bit-identical to the old default and Part 0's canonical 60-thickness wall now converges (§5) |
-| 6 | The geometrically exact string's Newton solve stops converging past `λ_long ≈ 4`, and `h`-refinement makes it worse | `string_geometric` | Warned at 1, unresolved regime; **§1 eliminated as the cause 2026-09-03** (edge identical in 9/9 cells) and the threshold split into a **convergence** edge at 4 and an **energy** edge at 5–10 (§6) |
+| 6 | The geometrically exact string blows up past `λ_long ≈ 5–10`, and `h`-refinement makes it worse | `string_geometric` | **Explained 2026-12-29, and fixed as an option**: the scheme's conserved energy stops bounding the motion at `λ_long = 1.066`, and `Params::with_theta_long(0.5)` makes it bound it at any. The earlier "convergence edge" at 4 is a stopping rule asking for less than rounding leaves (§6) |
 | 7 | A point port's added mass is a grid quantity: refinement makes it *worse* | `airbox.RoomPort` | Refused, measured — `radius` has no default (§7) |
 | 8 | At `λ = 1/√3` the room's corner mode is defective: broadband content grows linearly while the energy stays flat | `airbox` | Accounted for — a flat energy is not a stability certificate here (nor in §6's under-resolved band, found 2026-09-03) (§8) |
 | 9 | The conserved total is blind to a wrong coupling constant; `radiated == injected` is blind to half of them | every coupled scene | Accounted for — three detectors, jointly (§9) |
@@ -392,6 +392,48 @@ scientific unlock in the register and the one the human has to prioritise agains
 
 ## 6. `λ_long` — the geometric string's unresolved regime
 
+**Explained 2026-12-29. The blow-up is the scheme's, not the solver's.** The rest of this section, below the
+table, is the record from before and reads Newton's failure as the cause; it is the consequence.
+
+The scheme averages its linear forces at `θ = 0.28` and its nonlinear excess at `½`. Neither part has a
+floor alone: only their sum is a potential, `V ≥ 0`. Put both on one average and the conserved energy is
+(checked to 1e-11 on arbitrary motions)
+
+```text
+E = Σ_f (ρ/2)⟨d, (1 + (½ − θ_f) k² L_f) d⟩ + (V(qⁿ) + V(qⁿ⁻¹))/2,        d = δ_t− of field f
+```
+
+so it bounds the motion while `1 − (½ − θ_f)(4λ_f² + 16(κ_f k/h²)²) ≥ 0` for each field, and for the
+longitudinal one at 0.28 that ends at **`λ_long = 1.066`**: where `LAM_LONG_WARN` had been put by trial. Past
+it a flat energy allows any speed. Some strings hold a while (1.066 is sufficient, not sharp); the ones
+that do not grow first and break Newton second, which is what the energy edge at 5–10 was.
+
+**The fix is one weight on one field.** `with_theta_long(0.5)` leaves the transverse fields, and so the
+pitch, at 0.28. The bound is then the transverse one, `λ_long ≈ 24` on a flexible string at `EA/T = 500`,
+less with bending. Lossless string, 10 ms, against `λ_long = 1/16` on the same grid:
+
+| `λ_long` | transverse error, pluck (4 mm, N 32), 0.28 | with `½` along | mode 1 (20 mm, N 24), 0.28 | with `½` along |
+|---|---|---|---|---|
+| 1 | 5.8e-4 | 7.1e-4 | 3.3e-4 | 7.8e-4 |
+| 4 | 7.6e-3 | 7.4e-3 | 3.2e-3 | 2.6e-3 |
+| 8 | 4.1e-2 | 1.3e-2 | 1.8e-2 | 8.9e-3 |
+| 16 | blows up | 2.5e-2 | blows up | 3.5e-2 |
+| 30 | blows up | 7.5e-2 | blows up | 0.12 |
+
+Every step of the right-hand columns is solved to 1e-12 or better and drifts under 1e-10. A loud third
+mode is harder: 7% at 4, 28% at 8. **Stable is still not accurate along the string**: the longitudinal
+field is not resolved above `λ_long ≈ 1` at any weight, so phantom partials still need the fine step.
+
+**The "convergence edge" at about 4 is not one.** The stalled steps there have residuals of 1 to 7e-15 of
+the motion against a bar of 1e-15, and rounding grows as `λ_long²`. They are solved, and cost sixty
+factorizations each to say they are not.
+
+**Not done, the human's call:** the default stays at `θ` everywhere (moving it changes every recorded
+number of this model), the page still stops at `λ_long = 1`, and the stopping rule is as it was.
+Pinned by `crates/physsynth-core/tests/string_geometric_bounded.rs`.
+
+### The record before 2026-12-29
+
 **What it is.** The longitudinal wave speed is `√(EA/ρ)`, 10–30× the transverse one, so the
 "familiar `lam = 0.5`" silently means `λ_long ≈ 11`. The θ-scheme is unconditionally stable, so
 nothing refuses it; what happens instead is that Newton stops converging past `λ_long ≈ 4`
@@ -399,7 +441,7 @@ nothing refuses it; what happens instead is that Newton stops converging past `�
 warns at `LAM_LONG_WARN = 1.0`; `λ_long = 2` conserves to 1e-12, so a hard bar would forbid
 working configurations (`docs/memory/geometric-string-state.md`, the human's call).
 
-**Status.** Warned, not understood — and as of 2026-09-03 the §1 candidate cause is **eliminated
+**Status then.** Warned, not understood — and as of 2026-09-03 the §1 candidate cause is **eliminated
 by measurement**, so the mechanism is the fixed point's and §5's Newton–Krylov applies here too.
 
 **The measurement (2026-09-03).** `scripts/sweep_geometric_lam_long.py` runs both Jacobian

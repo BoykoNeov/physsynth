@@ -169,6 +169,8 @@
 //! `lam_long = 11`. Measured: `lam_long <= 2` conserves to ~1e-12 on every hard case tried; by
 //! `lam_long >= 4` the Newton solve stops converging and drift explodes to 1e+3 .. 1e+5. *Stable is
 //! not accurate.* Oversample (CLAUDE.md's rule for nonlinearities) and check [`Params::lam_long`].
+//! Why it explodes, and the option that stops it: [`Params::energy_margin`] and
+//! [`Params::with_theta_long`].
 //!
 //! **Solve.** Vector Newton on `3(N-1)` unknowns `[u+; w+; v+]`. `gradbar V_nl` is **local per
 //! cell**, so the Jacobian `J = A0 - (k^2/rho) delta_x- D_cell delta_x+` has `D_cell`
@@ -348,6 +350,10 @@ pub const NEWTON_MAXITER_DEFAULT: i64 = 60;
 /// gave a single row per `lam_long` and so read as one threshold; its `= 4` was the convergence
 /// edge and its `1e+3` drift was the energy edge, two cells apart.
 ///
+/// **Explained since** (2026-12-29, `docs/dev/scientific-hurdles.md` section 6). The energy edge is
+/// where the conserved energy no longer bounds the motion, which can begin at `lam_long = 1.066`
+/// ([`Params::energy_margin`]); the convergence edge is rounding, larger there than `newton_tol`.
+///
 /// The bar sits at 1 rather than the measured-safe 2 to mirror this project's "tune toward
 /// lambda = 1" rule, and to keep 4x of margin on the *convergence* edge -- which, now that the two
 /// are separated, is what the 4x is margin against. It **warns rather than rejects**:
@@ -503,6 +509,8 @@ pub struct Params {
     pub sigma1_long: f64,
     /// Time-averaging weight in `(0, 1]`.
     pub theta: f64,
+    /// The longitudinal field's own weight: `theta` unless [`Params::with_theta_long`] sets it.
+    pub theta_long: f64,
     /// Relative Newton tolerance.
     pub newton_tol: f64,
     /// Newton iteration cap.
@@ -735,6 +743,7 @@ impl Params {
             sigma0_long,
             sigma1_long,
             theta,
+            theta_long: theta,
             newton_tol,
             newton_maxiter: newton_maxiter as usize,
             allow_softening,
@@ -765,6 +774,61 @@ impl Params {
             gm3,
             perm: interleave_perm(n_int),
         })
+    }
+
+    /// The same string with the longitudinal field averaged at its own `theta_long`; the transverse
+    /// fields, and so the pitch, keep `theta`.
+    ///
+    /// At `1/2` the string cannot blow up however large `lam_long` is ([`Params::energy_margin`]).
+    /// What that buys is stability: a longitudinal wave that crosses many cells a step is still
+    /// drawn too slow, so the partials it carries are not to be read there.
+    ///
+    /// # Errors
+    /// [`ParamError::BadTheta`] outside `(0, 1]`.
+    pub fn with_theta_long(mut self, theta_long: f64) -> Result<Self, ParamError> {
+        if !(theta_long > 0.0 && theta_long <= 1.0) {
+            return Err(ParamError::BadTheta(theta_long));
+        }
+        self.theta_long = theta_long;
+        self.a_v = update_matrix(
+            &self.l_v,
+            &self.d2,
+            self.interior(),
+            self.sigma0_long,
+            self.sigma1_long,
+            theta_long,
+            self.k,
+        );
+        self.chol_v = factor_banded(&self.a_v)?;
+        self.a3 = Csr::block_diag(&[&self.a_u, &self.a_w, &self.a_v]);
+        Ok(self)
+    }
+
+    /// The least share of any field's kinetic energy that the conserved `E` is sure to hold. At zero
+    /// or above, `E` bounds every speed and the string cannot blow up; below, it can, with its books
+    /// balanced all the way.
+    ///
+    /// The linear forces are averaged at `theta` and the nonlinear excess at `1/2`, and only the sum
+    /// of the two is a potential with a floor. Putting both on the same average costs each field a
+    /// piece of its kinetic energy,
+    ///
+    /// ```text
+    /// E = sum_f (rho/2) <d, (1 + (1/2 - theta_f) k^2 L_f) d>  +  (V(q^n) + V(q^{n-1})) / 2,
+    /// ```
+    ///
+    /// `d` being the field's `delta_t-` and `V >= 0` the whole potential (the module header's floor,
+    /// which holds cell sum for integral on the grid). The smallest eigenvalue of `L_f` gives the
+    /// share: `1 - (1/2 - theta_f) (4 lam_f^2 + 16 (kappa_f k / h^2)^2)`. For the longitudinal field at
+    /// `theta = 0.28` it reaches zero at `lam_long = 1.066`, which is where [`LAM_LONG_WARN`] had
+    /// been put by trial.
+    pub fn energy_margin(&self) -> f64 {
+        let share = |theta: f64, lam: f64, kappa: f64| {
+            let mu = kappa * self.k / (self.h * self.h);
+            1.0 - (0.5 - theta) * (4.0 * lam * lam + 16.0 * mu * mu)
+        };
+        share(self.theta, self.lam, self.kappa_u)
+            .min(share(self.theta, self.lam, self.kappa_w))
+            .min(share(self.theta_long, self.lam_long, 0.0))
     }
 }
 
@@ -1158,14 +1222,15 @@ pub fn step_rhs(
     op: &Csr,
     sigma0: f64,
     sigma1: f64,
+    theta: f64,
     p: &Params,
 ) -> Vec<f64> {
     let last = fn_.len() - 1;
     let k2 = scalar_pow(p.k, 2.0);
     let lu = op.matvec(&fn_[1..last]);
     let lu_prev = op.matvec(&fp[1..last]);
-    let a_c = (1.0 - 2.0 * p.theta) * k2;
-    let b_c = p.theta * k2;
+    let a_c = (1.0 - 2.0 * theta) * k2;
+    let b_c = theta * k2;
     let s0k = sigma0 * p.k;
     let mut rhs: Vec<f64> = (0..p.interior())
         .map(|i| {
@@ -1325,14 +1390,14 @@ pub fn potential_form(op: &Csr, f: &[f64], g: &[f64], p: &Params) -> f64 {
 }
 
 /// Model #3's theta-weighted cross-time linear potential for one field — `_potential`.
-pub fn potential(fn_: &[f64], fp: &[f64], op: &Csr, p: &Params) -> f64 {
+pub fn potential(fn_: &[f64], fp: &[f64], op: &Csr, theta: f64, p: &Params) -> f64 {
     let last = fn_.len() - 1;
     let un = &fn_[1..last];
     let up = &fp[1..last];
     let p_nn = potential_form(op, un, un, p);
     let p_pp = potential_form(op, up, up, p);
     let p_np = potential_form(op, un, up, p);
-    0.5 * p.theta * (p_nn + p_pp) + (0.5 - p.theta) * p_np
+    0.5 * theta * (p_nn + p_pp) + (0.5 - theta) * p_np
 }
 
 /// The nonlinear excess part of `E^n` — the **two-time half-average**. `nonlinear_energy`.
@@ -1372,15 +1437,15 @@ pub fn linear_energy(
     p: &Params,
 ) -> f64 {
     let kin = kinetic(u, u_prev, p) + kinetic(w, w_prev, p) + kinetic(v, v_prev, p);
-    let pot = potential(u, u_prev, &p.l_u, p)
-        + potential(w, w_prev, &p.l_w, p)
-        + potential(v, v_prev, &p.l_v, p);
+    let pot = potential(u, u_prev, &p.l_u, p.theta, p)
+        + potential(w, w_prev, &p.l_w, p.theta, p)
+        + potential(v, v_prev, &p.l_v, p.theta_long, p);
     p.rho * (kin + pot)
 }
 
 /// The `v` field's kinetic + linear-potential energy alone — `longitudinal_energy`.
 pub fn longitudinal_energy(v: &[f64], v_prev: &[f64], p: &Params) -> f64 {
-    p.rho * (kinetic(v, v_prev, p) + potential(v, v_prev, &p.l_v, p))
+    p.rho * (kinetic(v, v_prev, p) + potential(v, v_prev, &p.l_v, p.theta_long, p))
 }
 
 // -- the native owning struct ---------------------------------------------------------------
@@ -1478,14 +1543,31 @@ impl GeometricString {
     pub fn step(&mut self) -> Result<Option<NewtonReport>, SparseLuError> {
         let p = &self.p;
         let rhs = [
-            step_rhs(&self.u, &self.u_prev, &p.l_u, p.sigma0, p.sigma1, p),
-            step_rhs(&self.w, &self.w_prev, &p.l_w, p.sigma0, p.sigma1, p),
+            step_rhs(
+                &self.u,
+                &self.u_prev,
+                &p.l_u,
+                p.sigma0,
+                p.sigma1,
+                p.theta,
+                p,
+            ),
+            step_rhs(
+                &self.w,
+                &self.w_prev,
+                &p.l_w,
+                p.sigma0,
+                p.sigma1,
+                p.theta,
+                p,
+            ),
             step_rhs(
                 &self.v,
                 &self.v_prev,
                 &p.l_v,
                 p.sigma0_long,
                 p.sigma1_long,
+                p.theta_long,
                 p,
             ),
         ];

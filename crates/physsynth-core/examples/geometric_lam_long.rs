@@ -1,5 +1,5 @@
 //! The `lam_long` edges of the geometrically exact string — the measurement behind
-//! `docs/dev/scientific-hurdles.md` §6, which is still open.
+//! `docs/dev/scientific-hurdles.md` §6, which explains them.
 //!
 //! ```text
 //! cargo run --release -p physsynth-core --example geometric_lam_long [-- --full]
@@ -8,8 +8,8 @@
 //! Prints tables; writes nothing. The native successor of `scripts/sweep_geometric_lam_long.py`
 //! (deleted in `docs/dev/python-retirement-plan.md` §22), and deliberately only half of it: that
 //! script ran every cell twice, once with the pre-§1 Jacobian as an A/B control, and the answer —
-//! the fix did not move the edge, 9 cells of 9 — is recorded in §6. What stays useful while §6 is
-//! open is the *shape* of the measurement on the model as it is today.
+//! the fix did not move the edge, 9 cells of 9 — is recorded in §6. What stays useful is the
+//! *shape* of the measurement on the model as it is today.
 //!
 //! **Two columns, not one.** In the failing regime the energy drift is a step function of the
 //! Newton iteration count, so drift alone cannot see where the solve starts to fail. Every row

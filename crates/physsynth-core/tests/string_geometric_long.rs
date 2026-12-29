@@ -116,7 +116,8 @@ fn a_flat_energy_is_not_a_convergence_certificate_in_the_under_resolved_band() {
     // `test_a_flat_energy_is_not_a_convergence_certificate_in_the_under_resolved_band`. Two
     // `lam_long` edges a factor of two apart: the convergence edge (~4) and the energy edge (5-10).
     // Between them the solve stalls and the energy still conserves, so anything asserting
-    // convergence must read `n_not_converged`, not the energy.
+    // convergence must read `n_not_converged`, not the energy. (Explained since: these steps are
+    // solved to rounding, and it is the bar that is out of reach — `string_geometric_bounded.rs`.)
     let trajectory = |lam_long: f64| {
         let mut s = Geo {
             lam_long: Some(lam_long),
