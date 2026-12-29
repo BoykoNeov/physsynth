@@ -116,7 +116,8 @@ starting with one done deeply, expanding in breadth and depth. Interactive, beau
 The first milestone — the ideal string *plus the rig that measures its deviation from theory*
 (`HANDOFF.md` §10) — was done long ago, and that pattern is how every model since was added: a
 model ships with its validation harness, not after it. Last finished: real losses in the wind tube,
-walls and open end, on both wind pages (`docs/dev/wind-loss-plan.md`). Direction is the
+walls and open end, on both wind pages (`docs/dev/wind-loss-plan.md`). In progress: tubes with a
+shape, cones then a flared bell — core done, pages next (`docs/dev/cone-bore-plan.md`). Direction is the
 human's, drawn from `HANDOFF.md` §12 and `docs/dev/scientific-hurdles.md`.
 
 ## Open decisions — all closed (2026-08-10)

@@ -86,6 +86,7 @@ pub mod dispersion;
 pub mod duffing;
 pub mod elliptic;
 pub mod horizon;
+pub mod horn;
 pub mod modal;
 pub mod open_end;
 pub mod radiation;

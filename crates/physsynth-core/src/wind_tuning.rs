@@ -157,6 +157,9 @@ pub fn bore_t60(l: f64, r_ratio: f64, c0: f64) -> f64 {
 /// cot(N theta) = sin(theta) zeta / (M (d + mean v) mean Y)
 /// ```
 ///
+/// A tapered tube has no such shape in closed form: `march` solves its nodes one after another at a
+/// trial frequency instead, from the closed end to the other, and the start is its lossless partial.
+///
 /// `None` when the left end is not closed, the right end is, the bore carries the flat `sigma`, or
 /// there is no such partial (a tube so narrow that it does not ring).
 pub fn tube_resonance(p: &Params, m: usize) -> Option<(f64, f64)> {
@@ -164,13 +167,17 @@ pub fn tube_resonance(p: &Params, m: usize) -> Option<(f64, f64)> {
         return None;
     }
     let one = cx(1.0, 0.0);
+    let tapered = !p.is_cylinder();
     let miss = |s: Cx| -> Cx {
+        if tapered {
+            return march(p, s);
+        }
         let zeta = (s * -p.k).exp();
         let d = (one - zeta) * (1.0 / p.k);
         let mean = (one + zeta) * 0.5;
         let warped = d / mean;
         let (v, t) = match &p.walls {
-            Some(w) => w.drag(warped),
+            Some(w) => w.drag(warped, 0),
             None => (cx(0.0, 0.0), cx(0.0, 0.0)),
         };
         let series = d + mean * v;
@@ -198,7 +205,11 @@ pub fn tube_resonance(p: &Params, m: usize) -> Option<(f64, f64)> {
         End::Unflanged => open_end::BRANCHES[0].0 * p.radius,
         _ => 0.0,
     };
-    let start = (2 * m - 1) as f64 * PI * p.c0 / (2.0 * (p.l + outside));
+    let start = if tapered {
+        lossless(p, m)? * p.l / (p.l + outside)
+    } else {
+        (2 * m - 1) as f64 * PI * p.c0 / (2.0 * (p.l + outside))
+    };
     let mut s0 = cx(0.0, start);
     let mut s1 = cx(-0.01 * start, start);
     let mut g0 = miss(s0);
@@ -229,6 +240,69 @@ pub fn tube_resonance(p: &Params, m: usize) -> Option<(f64, f64)> {
         f64::INFINITY
     };
     Some((s1.im / (2.0 * PI), t60))
+}
+
+/// How far a bore closed on the left is from ringing freely at the complex frequency `s`: with one
+/// unit of pressure at the closed end, what is left over at the other.
+///
+/// The scheme's own steps with `p^n = P zeta^-n`, node by node: a segment's flow from the node before
+/// it, the next node's pressure from the segment. `zeta`, `d` and `mean` as in [`tube_resonance`].
+fn march(p: &Params, s: Cx) -> Cx {
+    let one = cx(1.0, 0.0);
+    let zeta = (s * -p.k).exp();
+    let d = (one - zeta) * (1.0 / p.k);
+    let mean = (one + zeta) * 0.5;
+    let warped = d / mean;
+    let drag = |i: usize| match &p.walls {
+        Some(w) => w.drag(warped, i),
+        None => (cx(0.0, 0.0), cx(0.0, 0.0)),
+    };
+    let (mut pressure, mut flow) = (one, cx(0.0, 0.0));
+    for j in 0..p.n {
+        let (v, t) = drag(j);
+        flow = flow - (d + mean * t) * pressure * p.c[j] / zeta;
+        pressure = pressure - (d + mean * v) * flow * p.m[j];
+    }
+    let y = match p.bc_right {
+        End::Radiating => cx(1.0 / p.r_bell, 0.0),
+        End::Unflanged => open_end::admittance(warped * (p.radius / p.c0)) * (1.0 / p.z0),
+        _ => return pressure,
+    };
+    // The end node's thermal layer; `drag` has no segment `n` to give.
+    let t = p
+        .walls
+        .as_ref()
+        .map_or(cx(0.0, 0.0), |w| w.node_drag(warped, p.n));
+    flow - ((d + mean * t) * p.c[p.n] + mean * y) * pressure / zeta
+}
+
+/// Partial `m` (rad/s) of the same shape without losses and ideally open, found by counting: the
+/// marched pressure has changed sign once for every partial below the trial frequency.
+fn lossless(p: &Params, m: usize) -> Option<f64> {
+    let below = |w: f64| {
+        let q = 2.0 / p.k * (0.5 * w * p.k).sin();
+        let (mut pressure, mut flow, mut changes) = (1.0f64, 0.0, 0);
+        for j in 0..p.n {
+            flow += q * q * p.c[j] * pressure;
+            let next = pressure - p.m[j] * flow;
+            changes += usize::from((next > 0.0) != (pressure > 0.0));
+            pressure = next;
+        }
+        changes
+    };
+    let (mut lo, mut hi) = (0.0, PI / p.k);
+    if below(hi) < m {
+        return None;
+    }
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if below(mid) >= m {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    Some(0.5 * (lo + hi))
 }
 
 /// Why a [`RealTube`] cannot be built or tuned.

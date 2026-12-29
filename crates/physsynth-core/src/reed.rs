@@ -330,13 +330,14 @@ impl Params {
         // `self.mu * self.wr * self.wr * self.H0`, left to right.
         let p_closing = ((mu * wr) * wr) * h0;
 
-        // `(0.5 * bore.h) * bore.S_node[0] / (bore.rho0 * bore.c0 * bore.c0)`. The denominator is
+        // `(0.5 * bore.h) * bore.S_node[0] / (bore.rho0 * bore.c0 * bore.c0)`, the half cell being
+        // `w[0]` so that a tapered tube's is its own. The denominator is
         // `(rho0 * c0) * c0` — NOT the bore's own `rho0 * c0**2`. See the module header.
-        let c0_cap = ((0.5 * bore.h) * bore.s_node[0]) / ((bore.rho0 * bore.c0) * bore.c0);
+        let c0_cap = (bore.w[0] * bore.s_node[0]) / ((bore.rho0 * bore.c0) * bore.c0);
         let mut p_pref0 = k / c0_cap;
         // Real walls stiffen node 0's own update; the reed's flow moves it by that much less.
         if let Some(w) = &bore.walls {
-            p_pref0 /= w.node_gain();
+            p_pref0 /= w.node_gain(0);
         }
 
         let gk = g * k;

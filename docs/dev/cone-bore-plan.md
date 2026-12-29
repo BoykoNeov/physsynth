@@ -1,0 +1,106 @@
+# Tubes with a shape: cones, then flares
+
+Every wind sound so far is a clarinet's: a cylinder closed at the reed, sounding the odd harmonics and
+overblowing at the twelfth. A saxophone or an oboe is a cone, sounds them all and overblows at the
+octave. The human chose this direction on 2026-12-29, cones first, then a flared bell.
+
+**Status: the core is DONE 2026-12-29** (§4). The pages are next, and wait on §6.
+
+---
+
+## 1. The physics
+
+In a tube of radius `r(x)`, `ψ = r p` turns Webster's equation into `ψ'' + (κ² − r''/r) ψ = 0`.
+
+- **A cone** has `r'' = 0`: a wave travels undistorted, and only the closed end sees the shape, as
+  `ψ' = (r'/r) ψ`. Its partials solve `κ cos κL + (r'/r)₀ sin κL = 0`, running from a cylinder's
+  1 : 3 : 5 to a pointed cone's 1 : 2 : 3.
+- **A flare** `e^{mx}` or `cosh mx` has `r''/r = m²` everywhere: nothing below `c0 m` travels.
+
+The ruler is `physsynth_analysis::horn`: these closed forms, and for walls, which have none once the
+layer changes along the tube, an integration of Kirchhoff's equations from the closed end.
+
+**One pressure per cross-section.** For a cone that is exact, if `x` is read as the slant length and `S`
+as the spherical cap. For a wide or fast flare it is a low-frequency theory, and nothing here
+measures where it stops.
+
+## 2. The scheme
+
+Nothing in the step changes. The bore already carried its areas as arrays; `Params::tapered` fills them:
+
+```text
+S_{l+½} = π r_l r_{l+1},     C_l ρ0c0² = (h/4)(S_{l−½} + 2S_l + S_{l+½}),  an end keeping its own half
+```
+
+- **A cone's interior is exact at `λ = 1`:** the update is d'Alembert's leapfrog for `ψ`. (The
+  recommendation that opened this batch said a cone would lose that. With these areas it does not.)
+- **Any shape is stable to `λ = 1`:** Gershgorin's bound, weighted by `1/r`, is `4/h²` at every node
+  whatever the radii.
+
+Walls take each segment's and node's own radius; the branch tables are dimensionless, so they are the
+same ones. Each open end is its own circuit at its own radius.
+
+## 3. Part 0 — what the probe measured
+
+`cargo run --release -p physsynth-analysis --example cone_probe`. Tube 0.6 m, `λ = 1`, `N = 64`, cents
+off the exact partials 1 and 12, and the largest stable `λ`:
+
+| areas | cone 6–24 mm | cone 1–19 mm | exponential 6–36 mm |
+|---|---|---|---|
+| midpoint, `C = hS` (the obvious one) | +0.13, +0.34; **0.99957** | +0.14, +1.88; **0.985** | +0.18, +0.25; **0.9998** |
+| geometric, `C = hS` | +0.07, +0.22; **0.9997** | +0.03, +1.04; **0.990** | +0.18, +0.25; **0.9998** |
+| midpoint, cell volume | −0.04, −0.05; 1.00002 | −0.09, −0.21; **0.9992** | −0.09, −0.12; 1.00008 |
+| **geometric, cell volume** (taken) | −0.04, −0.11; 1.00008 | −0.02, −0.51; 1.00008 | −0.09, −0.12; 1.00008 |
+
+Bold is unstable at `λ = 1`, the only setting the wind pages use. The one taken is not always the most
+accurate, but it is the only one stable on every shape. What error it has comes from the closed end's half cell
+and is second order.
+
+## 4. The core (done 2026-12-29)
+
+`bore::Params::tapered`; `wall_loss` with a layer per place; `wind_tuning::tube_resonance` for any
+shape, by marching the scheme's own nodes at a complex frequency. Equal radii are the cylinder bit for
+bit, and a cylinder still goes the way it did.
+
+**Bars** (`crates/physsynth-core/tests/cone.rs`, 11):
+
+| claim | measured |
+|---|---|
+| a pulse runs up a cone for 150 steps and keeps its shape | < 1e-11 |
+| books close: 4 shapes (one jagged, neighbours 3× apart), 7 pairs of ends, walls or not, `λ` 1 and 0.7 | < 1e-10 |
+| partials of two cones and two flares, `N` 64 → 128 | ≤ 0.12 c, falling by 4 |
+| the response to a kick, against the equations marched in the test, every radius in its place | ≤ 4.5e-13 |
+| what the walls pull, against Kirchhoff's integrated tube, on three shapes and two gases | 0.01 c of 98 |
+| a tube read backwards | < 1e-12 |
+| the reed's balance on a cone | 4.1e-15 |
+
+**Plants, each red so far:** the segment area from the mean radius; `C = hS`; either end's node gain taken
+from the other; the left opening's radius or `Z0` taken from the right; the scalar radius from the left
+end. The left opening's two are red on the backwards tube alone. Still to run: the reed's half cell and
+gain, the walls' places and radii, the solver's end node.
+
+## 5. A reed needs the rest of the cone
+
+A cone must be cut short to be blown, and a cut cone is not harmonic: 6 mm opening at 0.02 over 0.6 m has
+partials 1 : 2.22 : 3.55, and the reed drops the first and plays the second at a moderate breath.
+Real mouthpieces hold about the air of the missing tip. Given that much:
+
+| cone | tip's air in a mouthpiece | second over first | plays, at breath 0.4 / 0.5 / 0.7 |
+|---|---|---|---|
+| 6 mm, slope 0.02, 0.6 m | none | 2.22 | 1st (sharp) / 2nd / 2nd |
+| | half | 2.15 | 2nd / 1st / 2nd |
+| | all | 2.09 | 1st / 1st / 2nd |
+| | 1.5 times | 2.06 | 1st / 1st / 1st |
+| 4 mm, slope 0.03, 0.6 m | all | 2.01 | 1st / 1st / 1st |
+
+It needs no new model: the mouthpiece is a wider stretch at the start of the same profile. Blown harder,
+a cone jumping to its second register is what the instrument does, but on a page it reads as a wrong note.
+
+## 6. Next, the pages — questions for the human
+
+- **The control.** One switch on each wind page, *cylinder* or *cone*, with the cone's angle set for the
+  player? Or the angle as a control too?
+- **The mouthpiece.** Always there on a cone, sized to the missing tip, unnamed? Or a control?
+
+Then the flared bell. It wants a frequency above which the page says the one-pressure theory is no
+longer to be trusted; that number has to be measured or cited first.
