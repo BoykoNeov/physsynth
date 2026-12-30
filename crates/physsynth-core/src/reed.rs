@@ -683,6 +683,11 @@ impl ReedBore {
         &self.bore
     }
 
+    /// Move the fingers over the bore's tone holes ([`Bore::move_fingers`]).
+    pub fn move_fingers(&mut self, heights: &[f64]) {
+        self.bore.move_fingers(heights);
+    }
+
     /// Advance one step: the bore's leapfrog with the reed injecting at node 0, then commit the
     /// reed state and book the energy channels.
     pub fn step(&mut self) -> Result<(), BracketFailure> {
@@ -721,10 +726,11 @@ impl ReedBore {
     /// The balance residual `(E^n - E^0) - (mouth_work - jet_loss - reed_damp_work)`.
     ///
     /// The exciter money test. `energy()` already carries the bore's `radiated_energy`, so a
-    /// radiating bell needs no extra term, and real walls book their own ([`Bore::wall_loss`]) — but
+    /// radiating bell needs no extra term, and real walls and moving fingers book their own
+    /// ([`Bore::wall_loss`], [`Bore::finger_work`]) — but
     /// the flat `sigma` is booked nowhere, so this only closes for `sigma = 0`.
     pub fn balance_error(&self, e0: f64) -> f64 {
-        (self.energy() + self.bore.wall_loss() - e0)
+        (self.energy() + self.bore.wall_loss() - self.bore.finger_work() - e0)
             - (self.s.mouth_work - self.s.jet_loss - self.s.reed_damp_work)
     }
 }

@@ -132,4 +132,43 @@ reed too gently blown to speak had a bar.
 ## 7. Next: the human's call
 
 - **Holes on the cone and the bell,** and on the bore page.
-- **Fingers that move during a note** (slurs, trills). The core takes one fingering per run.
+- **Moving fingers on the reed page** (slurs, trills, the scale in one breath): the core has them (§8), no page does.
+
+## 8. Fingers that move during a note
+
+Asked for by the human, 2026-12-30. `Params::with_fingers(Finger { rim, lift })` puts one over every hole;
+`Bore::move_fingers(&heights)` before a step puts them at those heights (m); `ReedBore` passes it on.
+
+**The physics.** A finger at height `g` leaves a flat ring-shaped slit from the hole's radius `b` to the finger's
+`b + w`. Its air is in series with the hole's: a mass `rho ln(1 + w/b) / (2 pi g)` and a viscous drag
+`6 mu ln(1 + w/b) / (pi g^3)` (both less their value at `lift`, so a lifted finger is no finger). The hole's own
+small differences between open and shut (§1) follow the share of the outflow's mass that is the hole's own.
+
+**The step.** The drag is one more resistance in the trapezoidal branch, passive at any height. When a finger has
+moved, every mass that changed keeps its momentum, not its flow. That changes its energy: the finger works
+against the suction under it. `Bore::finger_work` books it, so energy + wall loss - finger work is constant.
+A finger that lands stops the flow; the air outside rings on alone.
+
+**Bars**, twelve in core's `tests/moving_fingers.rs` and one beside the code:
+
+| claim | measured |
+|---|---|
+| a finger at rest, up or down, is the still hole | to the bit |
+| books, three fingers thrown about, one from end to end in a step | 7e-15 |
+| a jar leaks under a finger 18 and 25 µm up as through a slit | time constant to 4 digits |
+| a jar rings on the mass in the slit | 1e-3 or better |
+| a slow finger keeps a ringing jar's energy over its pitch (Ehrenfest), down and up an octave | 5e-5 |
+| a finger 1e-9 m from down is as good as down, and lifting only raises the note | 0.009 c |
+| the air outside rings on after a finger lands; a hovering finger only takes energy; a kick is answered as the impedance says | |
+| a reed slurs up a tone and back in 15 ms each: the three notes against the still fingerings' | 0.13 c |
+
+**Plants, 20 red:** the slit's mass doubled, its drag doubled or going as `g^2`, a fixed density, half its rim, the
+lifted finger still felt; the flow kept instead of the momentum, the walls' memory not following; the work of a mass
+that changes, or of a landing, not booked, a landed finger's flow kept, the drag's heat lost, the reed's book without
+the work; the drag left out of the impedance; the outside silent once a finger lands; no blend between the open and
+shut shapes; the masses beside the bore's left as they were; fingers forgotten when walls are added; all starting up;
+no check that a hole can open. Three passed until they had bars of their own (the memory, the outside, the blend).
+Not clamping a height above the lift changes nothing.
+
+**Not modelled:** the air the finger itself pushes (a key's pop), the jet through a narrow slit, and how a hovering
+finger covers the outside of the hole.
