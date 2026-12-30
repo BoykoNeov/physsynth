@@ -8,10 +8,13 @@
 //! * with the musical controls the pitch is the note with every finger down, and the scale is the notes
 //!   the reed *plays*: it pulls each flat by its own amount, so each hole is placed by playing it;
 //! * with the physics controls the length is given, and the scale is the tube's own notes'.
+//!
+//! `play` moves the fingers during the note (§9 there): `hold`, the page without it; `slur`, to the next note
+//! halfway through; `trill`, back and forth with it; `scale`, through every note from there on.
 
 use std::sync::Mutex;
 
-use physsynth_core::tone_hole::HoleError;
+use physsynth_core::tone_hole::{Finger, HoleError};
 use physsynth_core::wind_tuning::{
     read_played_note, reed_reach, Heard, RealTube, RealTubeError, Shape, HOLES, SCALE,
 };
@@ -21,7 +24,7 @@ use crate::py::{finite_list, num, repr_str, round_int};
 use crate::reed::{
     mouthpiece_run, musical_tube, FarEnd, Musical, REED_LAMBDA, REED_SETTLE_FRAC, REED_SPEAK_GATE,
 };
-use crate::{wind, Refusal};
+use crate::{fnum, wind, Refusal};
 
 /// A fingering: which holes are open, from the reed down.
 pub type Fingers = [bool; HOLES];
@@ -64,6 +67,215 @@ pub fn parse(p: &Value, tube: Option<&RealTube>) -> Result<Option<Fingers>, Refu
         )),
         Some(_) => Ok(Some(open)),
     }
+}
+
+/// A fingertip over a hole: how far past its edge it reaches, and how high it is lifted.
+pub const FINGER: Finger = Finger {
+    rim: 3e-3,
+    lift: 1e-2,
+};
+/// The longest render of a note the fingers move in (s): a held one has all it needs in less.
+pub const MOVING_AUDIO_MAX: f64 = 3.0;
+/// The runs that place the holes for one need be no longer than this (s).
+pub const PLACING_AUDIO: f64 = 0.5;
+/// A last note shorter than this (s) is not analysed on its own.
+pub const SETTLED: f64 = 0.1;
+
+/// Fingers that move during a note.
+#[derive(Debug, Clone)]
+pub struct Moves {
+    pub notes: Vec<Fingers>,
+    /// When the fingers leave for each note (s); the first is there from the start.
+    pub at: Vec<f64>,
+    /// How long they take (s).
+    pub travel: f64,
+    play: &'static str,
+}
+
+/// The fingering after `open`, going up: the lowest finger that is down is lifted. None above the last.
+fn above_it(open: &Fingers) -> Option<Fingers> {
+    let mut next = *open;
+    *next.iter_mut().rev().find(|o| !**o)? = true;
+    Some(next)
+}
+
+impl Moves {
+    /// What `play` asks for from `first` on, over `secs` seconds; `None` if it holds the note.
+    pub fn parse(p: &Value, first: Option<&Fingers>, secs: f64) -> Result<Option<Moves>, Refusal> {
+        let play = match p.get("play").filter(|v| !v.is_null()) {
+            None => return Ok(None),
+            Some(v) => match v.as_str() {
+                Some("hold") => return Ok(None),
+                Some("slur") => "slur",
+                Some("trill") => "trill",
+                Some("scale") => "scale",
+                _ => {
+                    return Err(Refusal::Param(format!(
+                        "play must be hold, slur, trill or scale, got {v}."
+                    )))
+                }
+            },
+        };
+        let Some(first) = first else {
+            return Err(Refusal::Param(
+                "there are no fingers to move: this tube has no tone holes.".into(),
+            ));
+        };
+        let within = |name: &str, unset: f64, lo: f64, hi: f64| -> Result<f64, Refusal> {
+            let v = fnum(p, name, unset)?;
+            if (lo..=hi).contains(&v) {
+                return Ok(v);
+            }
+            Err(Refusal::Param(format!(
+                "{name} must be in [{lo}, {hi}], got {v}."
+            )))
+        };
+        let travel = 1e-3 * within("finger_ms", 20.0, 5.0, 100.0)?;
+        let rate = within("trill_rate", 8.0, 2.0, 20.0)?;
+        // Up through the scale, or with every finger lifted already, down.
+        let mut walk = vec![*first];
+        while let Some(next) = above_it(&walk[walk.len() - 1]) {
+            walk.push(next);
+        }
+        if walk.len() == 1 {
+            walk = (0..=HOLES).rev().map(lifted).collect();
+        }
+        let notes: Vec<Fingers> = match play {
+            "scale" => walk,
+            "slur" => walk[..2].to_vec(),
+            _ => {
+                let count = ((secs * rate).round() as usize).max(2);
+                (0..count).map(|i| walk[i % 2]).collect()
+            }
+        };
+        let each = secs / notes.len() as f64;
+        if travel > each {
+            return Err(Refusal::Param(format!(
+                "{} notes in {secs} s leave {:.0} ms for each, and a finger takes {:.0} ms to move: \
+                 lengthen the audio, or move faster{}.",
+                notes.len(),
+                1e3 * each,
+                1e3 * travel,
+                if play == "trill" { ", or trill slower" } else { "" }
+            )));
+        }
+        Ok(Some(Moves {
+            at: (0..notes.len()).map(|i| i as f64 * each).collect(),
+            notes,
+            travel,
+            play,
+        }))
+    }
+
+    /// How high each finger is (m) at `t` seconds. It sets off and arrives gently.
+    pub fn heights(&self, t: f64) -> [f64; HOLES] {
+        let i = self.at.iter().rposition(|&at| at <= t).unwrap_or(0);
+        let (from, to) = (&self.notes[i.saturating_sub(1)], &self.notes[i]);
+        let way = ((t - self.at[i]) / self.travel).clamp(0.0, 1.0);
+        let way = 0.5 - 0.5 * (std::f64::consts::PI * way).cos();
+        std::array::from_fn(|h| match (from[h], to[h]) {
+            (false, true) => FINGER.lift * way,
+            (true, false) => FINGER.lift * (1.0 - way),
+            (_, true) => FINGER.lift,
+            (_, false) => 0.0,
+        })
+    }
+
+    pub fn last(&self) -> &Fingers {
+        &self.notes[self.notes.len() - 1]
+    }
+
+    /// When the last note stands on its own (s), if it stands long enough to be analysed.
+    pub fn settled(&self, secs: f64) -> Option<f64> {
+        let from = self.at[self.at.len() - 1] + self.travel;
+        (secs - from >= SETTLED).then_some(from)
+    }
+}
+
+/// One note of a run the fingers moved in.
+#[derive(Debug, Clone, Copy)]
+pub struct Played {
+    pub fingers: Fingers,
+    /// When the fingers left for it (s).
+    pub at: f64,
+    /// What it sounded (Hz), if it was long enough to read by ear.
+    pub heard: Option<f64>,
+    /// What the reed plays with the fingers still there (Hz), where that is known.
+    pub still: Option<f64>,
+}
+
+impl Played {
+    /// The best that is known of its pitch.
+    pub fn pitch(&self) -> Option<f64> {
+        self.heard.or(self.still)
+    }
+}
+
+/// A tube's own first note with its fingering, and what the reed plays on it held for `secs` (Hz), if it does.
+fn held(
+    tube: &RealTube,
+    l: f64,
+    reed: (f64, f64, f64),
+    secs: f64,
+) -> Result<(f64, Option<f64>), Refusal> {
+    let own = own_note(tube, l)?;
+    // The render's own count, so that it sounds what is heard here.
+    let steps = round_int(secs * (tube.c0 / (REED_LAMBDA * (l / tube.n as f64))));
+    let steps = steps.max(1) as usize;
+    let (sig, fs, pc) = mouthpiece_run(l, tube.n, FarEnd::Real(*tube), reed, steps)?;
+    let heard = read_played_note(&sig, fs, pc, REED_SETTLE_FRAC, REED_SPEAK_GATE, own);
+    Ok((own, note(heard)))
+}
+
+/// Reads every note of a run the fingers moved in. One too short to read, and not of the instrument's scale, is
+/// played again with the fingers still.
+pub fn listen(
+    moves: &Moves,
+    tube: &RealTube,
+    l: f64,
+    made: Option<&Instrument>,
+    reed: (f64, f64, f64),
+    (pickup, fs, p_closing): (&[f64], f64, f64),
+) -> Result<Vec<Played>, Refusal> {
+    let sample = |t: f64| ((t * fs).round() as usize).min(pickup.len());
+    let one = |i: usize| {
+        let end = moves.at.get(i + 1).map_or(pickup.len(), |&t| sample(t));
+        let slice = &pickup[sample(moves.at[i] + moves.travel).min(end)..end];
+        let open = moves.notes[i];
+        let own = own_note(&tube.fingered(&open), l)?;
+        let heard = read_played_note(slice, fs, p_closing, REED_SETTLE_FRAC, REED_SPEAK_GATE, own);
+        let still = step(&open).zip(made).and_then(|(n, made)| made.scale[n]);
+        Ok(Played {
+            fingers: open,
+            at: moves.at[i],
+            heard: note(heard),
+            still,
+        })
+    };
+    let mut notes = (0..moves.notes.len())
+        .map(one)
+        .collect::<Result<Vec<Played>, Refusal>>()?;
+    let mut unknown: Vec<Fingers> = Vec::new();
+    for n in &notes {
+        if n.pitch().is_none() && !unknown.contains(&n.fingers) {
+            unknown.push(n.fingers);
+        }
+    }
+    let held: Vec<_> = std::thread::scope(|s| {
+        let runs: Vec<_> = (unknown.iter())
+            .map(|open| s.spawn(|| held(&tube.fingered(open), l, reed, PLACING_AUDIO)))
+            .collect();
+        runs.into_iter()
+            .map(|r| r.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
+    for (open, run) in unknown.iter().zip(held) {
+        let (_, still) = run?;
+        for n in notes.iter_mut().filter(|n| n.fingers == *open) {
+            n.still = still;
+        }
+    }
+    Ok(notes)
 }
 
 /// How many fingers are lifted, if they are the lowest ones: the step of the scale, from 0.
@@ -160,15 +372,13 @@ fn make(asked: &Asked) -> Result<Instrument, Refusal> {
         let l = musical.tuning.l;
         let tube = place(&asked.tube, l, &reach)?;
         // The other steps, side by side: each is a run of its own.
-        let play = |step: usize| -> Result<(f64, Option<f64>), Refusal> {
-            let tube = tube.fingered(&lifted(step));
-            let own = own_note(&tube, l)?;
-            // The render's own count, so that it sounds what is heard here.
-            let steps = round_int(asked.audio_dur * (tube.c0 / (REED_LAMBDA * (l / n as f64))));
-            let (sig, fs, pc) =
-                mouthpiece_run(l, n, FarEnd::Real(tube), asked.reed, steps.max(1) as usize)?;
-            let heard = read_played_note(&sig, fs, pc, REED_SETTLE_FRAC, REED_SPEAK_GATE, own);
-            Ok((own, note(heard)))
+        let play = |step| {
+            held(
+                &tube.fingered(&lifted(step)),
+                l,
+                asked.reed,
+                asked.audio_dur,
+            )
         };
         let runs: Vec<_> = std::thread::scope(|s| {
             let runs: Vec<_> = (1..=HOLES).map(|i| s.spawn(move || play(i))).collect();
@@ -220,6 +430,72 @@ pub fn own_note(tube: &RealTube, l: f64) -> Result<f64, Refusal> {
     })
 }
 
+/// Adds to a payload's holes what the fingers did.
+pub fn add_moves(holes: &mut Value, moves: &Moves, notes: &[Played], frame_times: &[f64]) {
+    let or_null = |v: Option<f64>| v.map_or(Value::Null, num);
+    let heights: Vec<f64> = (frame_times.iter())
+        .flat_map(|&t| moves.heights(t).map(|h| h / FINGER.lift))
+        .collect();
+    let hz = |n: &Played| match n.pitch() {
+        Some(f) => format!("{f:.1} Hz"),
+        None => "a note too short to read".to_owned(),
+    };
+    let (first, second, last) = (&notes[0], &notes[1], &notes[notes.len() - 1]);
+    let ms = 1e3 * moves.travel;
+    let text = match moves.play {
+        "slur" => format!(
+            "A slur from {} to {} in one breath; the finger takes {ms:.0} ms.",
+            hz(first),
+            hz(second)
+        ),
+        "trill" => format!(
+            "A trill between {} and {}, {} notes; the finger takes {ms:.0} ms each way.",
+            hz(first),
+            hz(second),
+            notes.len()
+        ),
+        _ => format!(
+            "{} notes in one breath, from {} to {}; each finger takes {ms:.0} ms.",
+            notes.len(),
+            hz(first),
+            hz(last)
+        ),
+    };
+    // Every pitch that could be read, against the same fingering held.
+    let worst = (notes.iter())
+        .filter_map(|n| Some(1200.0 * (n.heard? / n.still?).log2()))
+        .fold(None, |w: Option<f64>, c| {
+            Some(if c.abs() > w.unwrap_or(0.0).abs() {
+                c
+            } else {
+                w.unwrap_or(c)
+            })
+        });
+    let text = match worst {
+        Some(c) => format!(
+            "{text} Held, the same fingerings play within {:.1} cents of these.",
+            c.abs()
+        ),
+        None => text,
+    };
+    holes["play"] = json!(moves.play);
+    holes["travel_ms"] = num(ms);
+    holes["heights"] = finite_list(&heights, Some(4));
+    holes["notes"] = (notes.iter())
+        .map(|n| {
+            json!({
+                "fingers": letters(&n.fingers), "at": num(n.at),
+                "played": or_null(n.heard), "still": or_null(n.still),
+            })
+        })
+        .collect();
+    holes["note"] = json!(text);
+}
+
+fn letters(open: &Fingers) -> String {
+    open.iter().map(|&o| if o { 'o' } else { 'x' }).collect()
+}
+
 /// The holes in a payload: where they are, which are open, and how the note sits on the scale. `played`
 /// is what the render sounds, if it speaks.
 pub fn holes_json(
@@ -241,7 +517,6 @@ pub fn holes_json(
         .zip(played)
         .map(|(want, f)| 1200.0 * (f / want).log2());
     let or_null = |v: Option<f64>| v.map_or(Value::Null, num);
-    let fingering: String = open.iter().map(|&o| if o { 'o' } else { 'x' }).collect();
     let name = ["do", "re", "mi", "fa", "sol", "la", "ti"];
     let mut text = match step {
         Some(0) => "Every finger is down: do, the lowest note.".to_owned(),
@@ -271,7 +546,7 @@ pub fn holes_json(
          somewhat flat."
     };
     Ok(Some(json!({
-        "fingers": fingering,
+        "fingers": letters(&open),
         "x": finite_list(&holes.map(|h| h.x), Some(6)),
         "at": finite_list(&holes.map(|h| h.x / l), Some(6)),
         "width_mm": num(2e3 * holes[0].radius),

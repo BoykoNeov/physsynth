@@ -132,7 +132,7 @@ reed too gently blown to speak had a bar.
 ## 7. Next: the human's call
 
 - **Holes on the cone and the bell,** and on the bore page.
-- **Moving fingers on the reed page** (slurs, trills, the scale in one breath): the core has them (§8), no page does.
+- **A melody of one's own:** any fingerings, each with its length. The page has a slur, a trill and the scale (§9).
 
 ## 8. Fingers that move during a note
 
@@ -172,3 +172,25 @@ Not clamping a height above the lift changes nothing.
 
 **Not modelled:** the air the finger itself pushes (a key's pop), the jet through a narrow slit, and how a hovering
 finger covers the outside of the hole.
+
+## 9. Moving fingers on the reed page
+
+Request key `play`, with `fingers` as the first note: `slur`, to the next note halfway; `trill`, back and forth with it,
+`trill_rate` notes a second (2 to 20); `scale`, through every note from there on; `hold`, or no key, the page of §6 to the
+last number. The next note is the lowest finger that is down, lifted; with every finger lifted already they
+come down instead. `finger_ms` (5 to 100, 20 unless asked) is how long a finger takes, setting off and arriving gently, over 10 mm. Its pad reaches
+3 mm past the hole.
+
+Such a render may last 3 s, a held one still 1 s. The holes are placed by runs of at most 0.5 s. Each note is
+read on its own; one too short to read is named by what the same fingers play held. What the page says of the sound (level, spectrum, beating)
+is said of the last note, if it stands alone for 0.1 s. The picture shows the first finger to move, and the
+energy book has the fingers' work in it.
+
+Measured, reed 2500 Hz, 16 mm, D3: slur and scale notes within 0.4 cents of the same fingerings held; books to 1e-13.
+Bars: `viewer/tests/slurs.rs` (six; the slur's notes also by a Fourier reading), three browser cases.
+
+**Plants, 15 red:** fingers that never move, move late, or lift from the reed down; no way down from the top; a trill that does not
+return; the travel time or the trill's rate ignored; a finger that moves at one speed; the fingers' work off the
+books, or with the wrong sign; the picture taken at the end; the spectrum of the whole run (it passed until the scale's
+last note had a bar); a note read into the next; short notes not played held; a held note let past 1 s. Building the
+tube with the last fingering changes nothing: the fingers are put right before the first step.
