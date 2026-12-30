@@ -26,7 +26,7 @@ use physsynth_core::wind_tuning::{
 use serde_json::{json, Map, Value};
 
 use crate::energy::{energy_block, EnergyOpts};
-use crate::fingers::{self, Asked, Instrument};
+use crate::fingers::{self, Asked, Instrument, Moves};
 use crate::py::{
     b64f32, finite_list, float_to_int, int, max_abs, np_mean, num, py_str, repr_str, round_int,
     round_nd,
@@ -103,6 +103,8 @@ pub struct Info {
     pub musical: Option<Musical>,
     /// The musical controls' instrument, when it has tone holes.
     pub instrument: Option<Instrument>,
+    /// Fingers that move during the note. The tube is then as they leave it.
+    pub moves: Option<Moves>,
 }
 
 impl Info {
@@ -532,7 +534,11 @@ fn build(p: &Value, audio_dur: f64) -> Result<(ReedBore, Info), Refusal> {
     let radiating = domain == "radiating";
     let ratio = scalar_pow(10.0, ratio_exp);
     let mut real = wind::real_tube(p, radiating, n as usize)?;
-    let fingering = fingers::parse(p, real.as_ref())?;
+    let mut fingering = fingers::parse(p, real.as_ref())?;
+    let moves = Moves::parse(p, fingering.as_ref(), audio_dur)?;
+    if let Some(moves) = &moves {
+        fingering = Some(*moves.last());
+    }
     let (mut musical, mut instrument) = (None, None);
     if let (true, Some(tube)) = (crate::bore::is_musical(p), real) {
         let reed = (gamma, f_reed, q_reed);
@@ -542,7 +548,10 @@ fn build(p: &Value, audio_dur: f64) -> Result<(ReedBore, Info), Refusal> {
                 f0,
                 tube,
                 reed,
-                audio_dur,
+                audio_dur: match moves {
+                    Some(_) => audio_dur.min(fingers::PLACING_AUDIO),
+                    None => audio_dur,
+                },
             })?;
             real = Some(made.tube.fingered(open));
             instrument = Some(made);
@@ -573,7 +582,15 @@ fn build(p: &Value, audio_dur: f64) -> Result<(ReedBore, Info), Refusal> {
         None if radiating => FarEnd::Flat(End::Radiating, ratio * z0),
         None => FarEnd::Flat(End::Open, 0.0),
     };
-    let bore = make_bore(l, fs, n, far_end)?;
+    let bore = match (&moves, real) {
+        (Some(moves), Some(tube)) => {
+            let start = FarEnd::Real(tube.fingered(&moves.notes[0]));
+            let still = make_bore(l, fs, n, start)?.params().clone();
+            let fingers = still.with_fingers(fingers::FINGER);
+            Bore::new(fingers.map_err(|e| Refusal::Construction(e.to_string()))?)
+        }
+        _ => make_bore(l, fs, n, far_end)?,
+    };
     let lam = bore.params().lam;
     let rb = reed_at_gamma(bore, gamma, f_reed, q_reed)?;
     let info = Info {
@@ -593,6 +610,7 @@ fn build(p: &Value, audio_dur: f64) -> Result<(ReedBore, Info), Refusal> {
         far_end,
         musical,
         instrument,
+        moves,
     };
     Ok((rb, info))
 }
@@ -602,6 +620,8 @@ struct Run {
     e: Vec<f64>,
     e_rad: Vec<f64>,
     walls: Vec<f64>,
+    /// What the moving fingers took from the air.
+    fingers: Vec<f64>,
     mouth: Vec<f64>,
     jet: Vec<f64>,
     damp: Vec<f64>,
@@ -615,18 +635,20 @@ struct Run {
     frame_rad: Vec<f64>,
 }
 
-/// `_run_reed`: one run, the animation window captured out of its TAIL.
+/// `_run_reed`: one run, the animation window captured where asked. `moves` come with the sample rate.
 fn run(
     rb: &mut ReedBore,
     n_steps: usize,
     anim_stride: usize,
-    frame_from: usize,
+    frames_at: std::ops::RangeInclusive<usize>,
+    moves: Option<(&Moves, f64)>,
 ) -> Result<Run, Refusal> {
     let width = rb.bore().params().nodes();
     let mut r = Run {
         e: Vec::with_capacity(n_steps + 1),
         e_rad: Vec::with_capacity(n_steps + 1),
         walls: Vec::with_capacity(n_steps + 1),
+        fingers: Vec::with_capacity(n_steps + 1),
         mouth: Vec::with_capacity(n_steps + 1),
         jet: Vec::with_capacity(n_steps + 1),
         damp: Vec::with_capacity(n_steps + 1),
@@ -644,13 +666,14 @@ fn run(
         r.e.push(rb.energy());
         r.e_rad.push(rb.bore().radiated_energy());
         r.walls.push(rb.bore().wall_loss());
+        r.fingers.push(-rb.bore().finger_work());
         r.mouth.push(s.mouth_work);
         r.jet.push(s.jet_loss);
         r.damp.push(s.reed_damp_work);
         r.pickup.push(rb.mouthpiece_pressure());
         r.far.push(rb.bore().radiated_pressure());
         r.opening.push(s.reed_opening(rb.params()));
-        if i >= frame_from {
+        if frames_at.contains(&i) {
             for (e, p) in r.env.iter_mut().zip(rb.bore().p()) {
                 // `np.maximum`: NaN-propagating.
                 let a = p.abs();
@@ -662,9 +685,12 @@ fn run(
     };
     sample(rb, &mut r, 0);
     for i in 1..=n_steps {
+        if let Some((moves, fs)) = moves {
+            rb.move_fingers(&moves.heights(i as f64 / fs));
+        }
         rb.step().map_err(|e| Refusal::Internal(format!("{e:?}")))?;
         sample(rb, &mut r, i);
-        if i >= frame_from && (i - frame_from) % anim_stride == 0 {
+        if frames_at.contains(&i) && (i - frames_at.start()) % anim_stride == 0 {
             r.frames.push(rb.bore().p().to_vec());
             r.frame_steps.push(i);
             r.frame_open.push(r.opening[i]);
@@ -906,10 +932,17 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
             pf(playback_speed)
         )));
     }
-    if !(0.0 < audio_dur && audio_dur <= REED_AUDIO_MAX) {
+    // A held note has settled within a second; moving fingers need the time to play.
+    let held = p["play"].as_str().is_none_or(|play| play == "hold");
+    let longest = if held {
+        REED_AUDIO_MAX
+    } else {
+        fingers::MOVING_AUDIO_MAX
+    };
+    if !(0.0 < audio_dur && audio_dur <= longest) {
         return Err(Refusal::Param(format!(
             "audio_duration must be in (0, {}] s, got {}.",
-            pf(REED_AUDIO_MAX),
+            pf(longest),
             pf(audio_dur)
         )));
     }
@@ -938,8 +971,21 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     if n_anim / anim_stride > MAX_FRAMES {
         anim_stride = ((n_anim as f64 / MAX_FRAMES as f64).ceil() as i64).max(1);
     }
-    let frame_from = (n_steps - n_anim).max(0) as usize;
-    let r = run(&mut rb, n_steps as usize, anim_stride as usize, frame_from)?;
+    let mut frame_from = (n_steps - n_anim).max(0) as usize;
+    if let Some(moves) = &info.moves {
+        // The first finger to move, from a little before it does.
+        let before = moves.at[1] * fs - 0.2 * n_anim as f64;
+        frame_from = frame_from.min(before.max(0.0) as usize);
+    }
+    let frames_at = frame_from..=frame_from + n_anim as usize;
+    let moving = info.moves.as_ref().map(|m| (m, fs));
+    let r = run(
+        &mut rb,
+        n_steps as usize,
+        anim_stride as usize,
+        frames_at,
+        moving,
+    )?;
 
     let flat: Vec<f64> = r.frames.iter().flatten().copied().collect();
     let n_frames = r.frames.len();
@@ -947,7 +993,10 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     let (audio48, peak) = resample_normalize(&r.pickup, fs);
     let time: Vec<f64> = (0..r.e.len()).map(|i| i as f64 / fs).collect();
 
-    let tail0 = ((1.0 - REED_SETTLE_FRAC) * r.pickup.len() as f64) as usize;
+    // What is said of the note is said of the last one, when the fingers moved and left it time.
+    let alone = (info.moves.as_ref()).map(|m| m.settled(audio_dur).map(|t| (t * fs) as usize));
+    let from = alone.flatten().unwrap_or(0);
+    let tail0 = from + ((1.0 - REED_SETTLE_FRAC) * (r.pickup.len() - from) as f64) as usize;
     let ac_level = ac_rms(&r.pickup[tail0..]) / info.p_closing;
     let spoke = ac_level > REED_SPEAK_GATE;
     // The odd-harmonic and beating windows sit on the note PLAYED where it can be far from the
@@ -957,7 +1006,25 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     // looked for beside the first.
     // So is one with tone holes, whatever the fingers do.
     let by_ear = info.holed().is_some() || info.real().is_some_and(|t| t.shape != Shape::Cylinder);
+    let notes = match (&info.moves, info.real()) {
+        (Some(moves), Some(tube)) => {
+            let heard = (&r.pickup[1..], fs, info.p_closing);
+            fingers::listen(
+                moves,
+                tube,
+                l,
+                info.instrument.as_ref(),
+                (info.gamma, info.f_reed, info.q_reed),
+                heard,
+            )?
+        }
+        _ => Vec::new(),
+    };
     let anchor = match (&info.musical, info.real()) {
+        _ if !notes.is_empty() => {
+            let last = &notes[notes.len() - 1];
+            last.pitch().unwrap_or(f1)
+        }
         (Some(m), _) if info.holed().is_none() => m.tuning.played,
         (_, Some(_)) if by_ear => {
             match read_played_note(
@@ -1002,6 +1069,9 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     if info.real().is_some() {
         losses.push(("walls", &r.walls[..]));
     }
+    if info.moves.is_some() {
+        losses.push(("fingers", &r.fingers[..]));
+    }
     let energy = energy_block(
         &time,
         &r.e,
@@ -1033,7 +1103,7 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
             .holed()
             .is_some_and(|t| t.holes.iter().flatten().any(|h| h.open));
         t["render_played"] = match heard {
-            Heard::Note { f, .. } if !lifted => num(f),
+            Heard::Note { f, .. } if !lifted && notes.is_empty() => num(f),
             _ => Value::Null,
         };
         let (buzz_hz, buzz_db) = grid_buzz(&r.pickup[tail0..], fs, anchor);
@@ -1107,8 +1177,12 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
             "speaks": spoke,
             "ac_level": num(round_nd(ac_level, 6)),
             "envelope_ratio": num(round_nd(r.env[0] / env_last.max(1e-12), 2)),
-            "beating": beating_block(&r.opening, fs, anchor),
-            "spectrum": signature_block(&r.pickup, &r.far, fs, anchor, spoke),
+            "beating": beating_block(&r.opening[from..], fs, anchor),
+            "spectrum": if alone == Some(None) {
+                json!({"kind": "reed", "applies": false, "note": "the notes are too short to analyse one"})
+            } else {
+                signature_block(&r.pickup[from..], &r.far[from..], fs, anchor, spoke)
+            },
             "sweep": sweep,
         },
     });
@@ -1117,7 +1191,12 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
         out["meta"]["width_mm"] = num(2e3 * tube.radius);
         out["meta"]["ring"] = json!({"partials": wind::partials_json(tube, l, 5)?});
         let sounds = spoke.then_some(anchor);
-        if let Some(holes) = fingers::holes_json(tube, l, sounds, info.instrument.as_ref())? {
+        let made = info.instrument.as_ref();
+        if let Some(mut holes) = fingers::holes_json(tube, l, sounds, made)? {
+            if let Some(moves) = &info.moves {
+                fingers::add_moves(&mut holes, moves, &notes, &times);
+                out["meta"]["budget"]["fingers_frac"] = num(round_nd(last(&r.fingers) / breath, 6));
+            }
             out["meta"]["holes"] = holes;
         }
         if let Some(mut shape) = wind::shape_json(tube, l)? {

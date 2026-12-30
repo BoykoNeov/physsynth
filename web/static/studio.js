@@ -81,6 +81,8 @@ const PRESETS = [
   ["Winds", [
     ["Clarinet, low note", "model=reed&domain=radiating&controls=musical&f0=146.83&audio_duration=1"],
     ["Clarinet, six holes, playing sol", "model=reed&domain=radiating&controls=musical&fingers=xxoooo&f0=146.83&audio_duration=1"],
+    ["Clarinet, a scale in one breath", "model=reed&domain=radiating&controls=musical&fingers=xxxxxx&play=scale&f0=146.83&audio_duration=2"],
+    ["Clarinet trill", "model=reed&domain=radiating&controls=musical&fingers=xxxooo&play=trill&trill_rate=10&f0=146.83&audio_duration=1.5"],
     ["Clarinet with a bell", "model=reed&domain=radiating&controls=musical&shape=bell&f0=146.83&audio_duration=1"],
     ["Sax-like cone, low note", "model=reed&domain=radiating&controls=musical&shape=cone&width_mm=12&f0=146.83&audio_duration=1"],
     ["Pop of a tube", "model=bore&domain=radiating&controls=musical&f0=146.83"],
@@ -206,6 +208,14 @@ let basePitch = null;               // Hz, or null when the page has no pitch to
 function pitchOf(data) {
   // With tone holes the pitch asked for is the lowest note's; this one was read off the run.
   const holes = data.meta && data.meta.holes;
+  if (holes && holes.notes) {
+    // The keys go by the note the sound starts on.
+    const [a, b] = holes.notes.map((n) => n.played || n.still);
+    const last = holes.notes[holes.notes.length - 1];
+    const to = holes.play === "scale" ? last.played || last.still : b;
+    if (a) return { hz: a, exact: true, to, back: holes.play === "trill" };
+    return { hz: holes.own, exact: false };
+  }
   if (holes) {
     return holes.played ? { hz: holes.played, exact: true } : { hz: holes.own, exact: false };
   }
@@ -223,7 +233,8 @@ function showPitch(data) {
   const p = data.audio ? pitchOf(data) : null;
   basePitch = p && p.hz;
   $("sound-pitch").textContent = !p ? ""
-    : `${p.exact ? "" : "≈ "}${noteName(p.hz)} · ${p.hz.toFixed(1)} Hz`;
+    : `${p.exact ? "" : "≈ "}${noteName(p.hz)}`
+      + `${p.to ? ` ${p.back ? "⇄" : "→"} ${noteName(p.to)}` : ` · ${p.hz.toFixed(1)} Hz`}`;
   $("sound-pitch").title = !p || p.exact ? "" : "The model's nominal fundamental; what you hear can sit a little off it.";
 }
 

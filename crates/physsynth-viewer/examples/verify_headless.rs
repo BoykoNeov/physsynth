@@ -307,6 +307,19 @@ const CASES: &[(&str, &str)] = &[
         "reed_holes",
         "model=reed&domain=radiating&controls=musical&fingers=xxxooo",
     ),
+    // Fingers that move during the note (the same plan, §9).
+    (
+        "reed_slur",
+        "model=reed&domain=radiating&controls=musical&fingers=xxxxxx&play=slur&finger_ms=30",
+    ),
+    (
+        "reed_scale",
+        "model=reed&domain=radiating&controls=musical&fingers=xxxxxx&play=scale&audio_duration=2",
+    ),
+    (
+        "reed_trill",
+        "model=reed&domain=radiating&losses=real&L=0.5&fingers=xxxxoo&play=trill&trill_rate=10",
+    ),
     (
         "reed_holes_crossed",
         "model=reed&domain=radiating&losses=real&fingers=xxxoxx&L=0.5",
@@ -901,6 +914,15 @@ fn run_case(
         && fingers.is_none_or(|_| {
             let pitch = probe["pitch"].as_str().unwrap_or("");
             let played = probe["holes"]["played"].as_f64().unwrap_or(0.0);
+            if query.contains("play=") {
+                // Two notes named, and the fingers' work in the energy book.
+                let energy = probe["energy"].as_str().unwrap_or("");
+                let joined = pitch.contains('→') || pitch.contains('⇄');
+                return joined
+                    && energy.contains("− fingers")
+                    && diag2.contains("the finger takes")
+                    || joined && energy.contains("− fingers") && diag2.contains("in one breath");
+            }
             pitch.ends_with(&format!("{played:.1} Hz")) && diag2.contains("The reed plays")
         });
     let lambda_hint = probe["lambdaHint"].as_str().unwrap_or("");
@@ -929,6 +951,9 @@ fn run_case(
         "  grid hint: {lambda_hint}{}",
         if lambda_hint_ok { "" } else { "   <- WRONG" }
     );
+    if fingers.is_some() {
+        println!("  pitch    : {}", probe["pitch"].as_str().unwrap_or(""));
+    }
     println!("  diag2    : {}", first_line(&probe["diag2"]));
     println!("  horizon  : {horizon}");
     if !tuning.is_empty() {

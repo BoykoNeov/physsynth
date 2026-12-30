@@ -551,6 +551,18 @@
           <select id="wind-fingers"></select>
         </label>
         <div class="chips" id="finger-row" role="group" aria-label="Fingers, from the reed down"></div>
+        <!-- Fingers that move during the note (§9 there). -->
+        <label class="field" id="wind-play-field">
+          <span>During the note</span>
+          <select id="wind-play">
+            <option value="hold">Hold it</option>
+            <option value="slur">Slur to the next note</option>
+            <option value="trill">Trill with the next note</option>
+            <option value="scale">Play on through the scale</option>
+          </select>
+        </label>
+        <div class="slider" data-param="finger_ms" data-min="5" data-max="100" data-step="1" data-val="20" data-unit="ms" data-fixed="0"></div>
+        <div class="slider" data-param="trill_rate" data-min="2" data-max="20" data-step="0.5" data-val="8" data-unit="/s" data-fixed="1"></div>
         <div class="slider" data-param="width_mm" data-min="4" data-max="40" data-step="0.5" data-val="16" data-unit="mm" data-fixed="1"></div>
         <div class="slider" data-param="bell_ratio_exp" data-min="-4" data-max="1.4" data-step="0.1" data-val="-3.5" data-fixed="1" data-domain="radiating" data-hide-musical="bore reed"></div>
         <p class="hint" id="bore-hint"></p>
