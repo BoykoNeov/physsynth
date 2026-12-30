@@ -237,6 +237,11 @@ fn build(p: &Value) -> Result<(Bore, Info), Refusal> {
     }
     let radiating = domain == "radiating";
     let real = wind::real_tube(p, radiating, n.clamp(BORE_N_MIN, BORE_N_MAX) as usize)?;
+    if p.get("fingers").is_some_and(|v| !v.is_null()) {
+        return Err(Refusal::Param(
+            "only the reed's page has tone holes.".into(),
+        ));
+    }
     let mut musical = None;
     if let (true, Some(tube)) = (is_musical(p), &real) {
         let f0 = fnum(p, "f0", BORE_F0_DEFAULT)?;

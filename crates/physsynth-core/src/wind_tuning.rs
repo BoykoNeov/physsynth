@@ -67,6 +67,7 @@
 use crate::bore::{End, ParamError, Params};
 use crate::complex::{cx, Cx};
 use crate::open_end;
+use crate::tone_hole::{HoleError, ToneHole};
 use crate::wall_loss::{WallAir, WallError};
 use std::f64::consts::{LN_10, PI};
 
@@ -375,6 +376,10 @@ pub enum RealTubeError {
     Tube(ParamError),
     /// The walls refused the gas.
     Walls(WallError),
+    /// A tone hole does not fit.
+    Holes(HoleError),
+    /// No places for the holes play the scale on this tube.
+    NoScale,
     /// A tube this narrow does not ring at this pitch: friction stops the air before it swings.
     Overdamped,
 }
@@ -385,6 +390,13 @@ impl std::fmt::Display for RealTubeError {
             RealTubeError::NonPositive(name) => write!(f, "{name} must be positive and finite."),
             RealTubeError::Tube(e) => write!(f, "{e}"),
             RealTubeError::Walls(e) => write!(f, "{e}"),
+            RealTubeError::Holes(e) => write!(f, "{e}"),
+            RealTubeError::NoScale => {
+                write!(
+                    f,
+                    "no places for the tone holes play the scale on this tube."
+                )
+            }
             RealTubeError::Overdamped => write!(
                 f,
                 "a tube this narrow does not ring at this pitch: friction on its walls stops the \
@@ -408,6 +420,15 @@ pub const BELL_RATIO: f64 = 3.0;
 /// How much of the tube is its bell.
 pub const BELL_SHARE: f64 = 0.25;
 
+/// How many tone holes a [`RealTube`] has, if any.
+pub const HOLES: usize = 6;
+/// A tone hole's width over the tube's: 8 mm on a 16 mm tube, as a clarinet's lower ones about are.
+pub const HOLE_RATIO: f64 = 0.5;
+/// The wall it goes through, over the tube's radius: 4 mm on a 16 mm tube.
+pub const HOLE_WALL: f64 = 0.5;
+/// What each finger lifted, from the open end up, adds to the lowest note (semitones): a major scale.
+pub const SCALE: [f64; HOLES] = [2.0, 4.0, 5.0, 7.0, 9.0, 11.0];
+
 /// The shape of a [`RealTube`]. All scale with the length, so a tube twice as long sounds the same
 /// partials an octave down, but for its losses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -424,7 +445,7 @@ pub enum Shape {
 }
 
 /// The tube of a wind instrument with real losses, but for its length.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RealTube {
     /// Cylinder, cone with its mouthpiece, or cylinder with a bell.
     pub shape: Shape,
@@ -440,6 +461,9 @@ pub struct RealTube {
     pub c0: f64,
     /// What the walls need of the gas.
     pub air: WallAir,
+    /// Its tone holes, from the closed end, if it has any. They stay where they are whatever length it is
+    /// built at: [`Self::with_scale`] puts them where a length needs them.
+    pub holes: Option<[ToneHole; HOLES]>,
 }
 
 impl RealTube {
@@ -513,9 +537,60 @@ impl RealTube {
 
     /// The bore of length `l` (m) at `lambda = 1`: shut on the left, real walls.
     pub fn at(&self, l: f64) -> Result<Params, RealTubeError> {
-        self.bare(l, self.end)?
+        let p = self
+            .bare(l, self.end)?
             .with_walls(self.air)
-            .map_err(RealTubeError::Walls)
+            .map_err(RealTubeError::Walls)?;
+        match &self.holes {
+            Some(holes) => p.with_tone_holes(holes).map_err(RealTubeError::Holes),
+            None => Ok(p),
+        }
+    }
+
+    /// The same tube with its holes open or shut, from the closed end.
+    pub fn fingered(&self, open: &[bool; HOLES]) -> RealTube {
+        let mut tube = *self;
+        for (hole, &open) in tube.holes.iter_mut().flatten().zip(open) {
+            hole.open = open;
+        }
+        tube
+    }
+
+    /// The same tube at length `l` with [`HOLES`] tone holes, all shut, placed so that lifting one finger
+    /// after another from the open end plays [`SCALE`] above the note with every finger down.
+    ///
+    /// `reach` (m) is how much longer than its own first partial says the tube acts for whatever blows it
+    /// ([`reed_reach`]), with no finger lifted, one, and so on: a reed's is not the same for all. At
+    /// zero the scale is the tube's own notes'. Every hole is moved by what its note misses, as a length, all
+    /// at once, until each is right to a hundredth of a cent with the others on.
+    pub fn with_scale(&self, l: f64, reach: &[f64; HOLES + 1]) -> Result<RealTube, RealTubeError> {
+        let quarter = |tube: &RealTube| -> Result<f64, RealTubeError> {
+            let (f, _) = tube_resonance(&tube.at(l)?, 1).ok_or(RealTubeError::Overdamped)?;
+            Ok(self.c0 / (4.0 * f))
+        };
+        let mut tube = *self;
+        tube.holes = Some(std::array::from_fn(|i| ToneHole {
+            x: l * 2f64.powf(-SCALE[HOLES - 1 - i] / 12.0) - 1.5 * self.radius,
+            radius: HOLE_RATIO * self.radius,
+            height: HOLE_WALL * self.radius,
+            open: false,
+        }));
+        for _ in 0..60 {
+            let lowest = quarter(&tube)? + reach[0];
+            let mut miss = [0.0; HOLES];
+            for (count, up) in SCALE.iter().enumerate() {
+                let hole = HOLES - 1 - count;
+                let own = quarter(&tube.fingered(&std::array::from_fn(|i| i >= hole)))?;
+                miss[hole] = lowest * 2f64.powf(-up / 12.0) - reach[count + 1] - own;
+            }
+            for (hole, miss) in tube.holes.iter_mut().flatten().zip(miss) {
+                hole.x += miss;
+            }
+            if miss.iter().all(|m| m.abs() < 2e-6 * l) {
+                return Ok(tube);
+            }
+        }
+        Err(RealTubeError::NoScale)
     }
 
     /// Partial `m` (Hz) of the same shape with nothing lost and `p = 0` at its open end. It goes
@@ -548,6 +623,12 @@ impl RealTube {
         }
         Err(RealTubeError::Overdamped)
     }
+}
+
+/// How much longer (m) than its own first partial `own` says a tube acts under a reed that plays `played`
+/// on it.
+pub fn reed_reach(own: f64, played: f64, c0: f64) -> f64 {
+    0.25 * c0 * (1.0 / played - 1.0 / own)
 }
 
 // == the reed: the played note ===================================================================

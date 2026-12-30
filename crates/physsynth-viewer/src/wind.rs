@@ -105,6 +105,7 @@ pub fn real_tube(p: &Value, radiating: bool, n: usize) -> Result<Option<RealTube
         rho0: RHO0_AIR,
         c0: C0_AIR,
         air: AIR,
+        holes: None,
     }))
 }
 

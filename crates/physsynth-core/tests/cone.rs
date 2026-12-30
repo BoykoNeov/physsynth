@@ -555,6 +555,7 @@ const PAGE_CONE: RealTube = RealTube {
     rho0: 0.9,
     c0: 371.0,
     air: GAS,
+    holes: None,
 };
 
 /// Partial `m` of a cylinder of length `neck` running into a cone of length `cone`, both exact: the

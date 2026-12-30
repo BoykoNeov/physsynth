@@ -33,6 +33,7 @@ pub mod contact;
 pub mod coupled;
 pub mod drumroom;
 pub mod energy;
+pub mod fingers;
 pub mod geometric;
 pub mod horizon;
 pub mod mallet;

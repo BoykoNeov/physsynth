@@ -156,7 +156,7 @@
 use crate::open_end::{EndState, OpenEnd};
 use crate::pyfloat::scalar_pow;
 use crate::sparse::Csr;
-use crate::tone_hole::{HoleError, HoleState, Holes, ToneHole};
+use crate::tone_hole::{Finger, HoleError, HoleState, Holes, ToneHole};
 use crate::wall_loss::{WallAir, WallError, WallState, Walls};
 
 /// A per-end termination.
@@ -544,11 +544,7 @@ impl Params {
         self.a_right = (self.c[self.n] / self.k) * walls.node_gain(self.n);
         self.walls = Some(walls);
         // Holes already there were built without walls, and fit still.
-        if let Some(Ok(holes)) = self
-            .tone_holes
-            .as_ref()
-            .map(|h| Holes::new(&self, h.list()))
-        {
+        if let Some(Ok(holes)) = self.tone_holes.as_ref().map(|h| h.again(&self)) {
             self.tone_holes = holes;
         }
         Ok(self)
@@ -558,6 +554,15 @@ impl Params {
     /// any it had; an empty list leaves none.
     pub fn with_tone_holes(mut self, holes: &[ToneHole]) -> Result<Params, HoleError> {
         self.tone_holes = Holes::new(&self, holes)?;
+        Ok(self)
+    }
+
+    /// The same tube with a finger over each of its holes that [`Bore::move_fingers`] can move. Each starts up
+    /// or down as its hole is open or shut.
+    pub fn with_fingers(mut self, finger: Finger) -> Result<Params, HoleError> {
+        if let Some(holes) = &self.tone_holes {
+            self.tone_holes = Some(holes.with_fingers(&self, finger)?);
+        }
         Ok(self)
     }
 
@@ -942,6 +947,28 @@ impl Bore {
         self.u_out = 0.0;
         self.u_out_prev = 0.0;
         self.n = 0;
+    }
+
+    /// Put the fingers at these heights (m) over their holes, from the left, before the next step: 0 is down, and the
+    /// finger's lift or more is out of the way. To move one, call this at every step of the way.
+    /// [`Self::finger_work`] books what it does to the air.
+    ///
+    /// # Panics
+    /// If the tube was not given fingers ([`Params::with_fingers`]), or `heights` has not one number a hole.
+    pub fn move_fingers(&mut self, heights: &[f64]) {
+        let old = self.p.tone_holes.as_ref().expect("a tube with tone holes");
+        if let Some(new) = old.moved(&self.p, heights) {
+            if let Some(s) = &mut self.holes {
+                s.replace(old, &new);
+            }
+            self.p.tone_holes = Some(new);
+        }
+    }
+
+    /// Energy the moving fingers have put into the air (Joules), less what they took: what
+    /// [`Self::energy`] and [`Self::wall_loss`] together grew by, in a tube nothing else drives.
+    pub fn finger_work(&self) -> f64 {
+        self.holes.as_ref().map_or(0.0, |h| h.worked())
     }
 
     /// Advance one timestep: pressure from the current velocity, then velocity from it.

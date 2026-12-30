@@ -544,6 +544,13 @@
             <option value="bell">Cylinder with a bell — like a clarinet's end</option>
           </select>
         </label>
+        <!-- Tone holes (tone hole plan §6), the reed's cylinder only. The select holds every fingering, so a
+             deep link and a preset carry one like any other choice; the row below sets it hole by hole. -->
+        <label class="field" id="wind-fingers-field">
+          <span>Tone holes</span>
+          <select id="wind-fingers"></select>
+        </label>
+        <div class="chips" id="finger-row" role="group" aria-label="Fingers, from the reed down"></div>
         <div class="slider" data-param="width_mm" data-min="4" data-max="40" data-step="0.5" data-val="16" data-unit="mm" data-fixed="1"></div>
         <div class="slider" data-param="bell_ratio_exp" data-min="-4" data-max="1.4" data-step="0.1" data-val="-3.5" data-fixed="1" data-domain="radiating" data-hide-musical="bore reed"></div>
         <p class="hint" id="bore-hint"></p>

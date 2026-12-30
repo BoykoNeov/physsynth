@@ -72,6 +72,10 @@ const PROBE: &str = r"
               : document.getElementById('horizon-badge').textContent + ' — '
                 + document.getElementById('horizon-line').textContent),
     urlNotes: (window.__urlParamNotes || []).join(' | '),
+    pitch: document.getElementById('sound-pitch').textContent,
+    holes: ((window.eval('payload') || {}).meta || {}).holes || null,
+    fingers: [...document.querySelectorAll('#finger-row:not([hidden]) .chip')]
+      .map((b) => b.getAttribute('aria-pressed') === 'true' ? 'x' : 'o').join(''),
     tuning: (document.getElementById('tuning-hint') || {}).textContent || '',
     plateTuning: (document.getElementById('plate-tuning-hint') || {}).textContent || '',
     drumTuning: (document.getElementById('drum-tuning-hint') || {}).textContent || '',
@@ -297,6 +301,15 @@ const CASES: &[(&str, &str)] = &[
     (
         "bore_bell_steep",
         "model=bore&domain=radiating&losses=real&shape=bell&width_mm=20&L=0.25",
+    ),
+    // Tone holes (tone hole plan §6): a step of the scale, and a cross-fingering on a given length.
+    (
+        "reed_holes",
+        "model=reed&domain=radiating&controls=musical&fingers=xxxooo",
+    ),
+    (
+        "reed_holes_crossed",
+        "model=reed&domain=radiating&losses=real&fingers=xxxoxx&L=0.5",
     ),
     (
         "reed_bell",
@@ -881,9 +894,18 @@ fn run_case(
         || (diag2.contains("in vacuo") && diag2.contains("in the room")
             // ζ is fixed at 1 here; a visible ζ slider would be a control the server never reads
             && !sliders.split(' ').any(|s| s == "wall_zeta"));
+    // The reed's fingers: the row shows the link's fingering, and the pitch named beside the play button
+    // is the note that fingering plays, not the lowest one the controls ask for.
+    let fingers = query.split('&').find_map(|q| q.strip_prefix("fingers="));
+    let fingers_ok = probe["fingers"].as_str() == Some(fingers.unwrap_or(""))
+        && fingers.is_none_or(|_| {
+            let pitch = probe["pitch"].as_str().unwrap_or("");
+            let played = probe["holes"]["played"].as_f64().unwrap_or(0.0);
+            pitch.ends_with(&format!("{played:.1} Hz")) && diag2.contains("The reed plays")
+        });
     let lambda_hint = probe["lambdaHint"].as_str().unwrap_or("");
     let lambda_hint_ok = lambda_hint_ok(query, lambda_hint);
-    let tuning_ok = tuning_ok && plate_tuning_ok && drum_tuning_ok && air_ok;
+    let tuning_ok = tuning_ok && plate_tuning_ok && drum_tuning_ok && air_ok && fingers_ok;
     let tuning = [plate_tuning, drum_tuning]
         .into_iter()
         .find(|s| !s.is_empty())

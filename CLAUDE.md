@@ -115,9 +115,9 @@ starting with one done deeply, expanding in breadth and depth. Interactive, beau
 
 The first milestone — the ideal string *plus the rig that measures its deviation from theory*
 (`HANDOFF.md` §10) — was done long ago, and that pattern is how every model since was added: a
-model ships with its validation harness, not after it. Last finished: tubes with a
-shape on both wind pages (`docs/dev/cone-bore-plan.md`). In progress: tone holes, done in the core with
-their ruler and bars, not on a page yet (`docs/dev/tone-hole-plan.md` §6 waits on the human). Direction is the
+model ships with its validation harness, not after it. Last finished: six tone
+holes under the fingers on the reed page (`docs/dev/tone-hole-plan.md` §6). In progress: fingers that move
+during a note, done in the core with their bars (§8), not on the page yet. Direction is the
 human's, drawn from `HANDOFF.md` §12 and `docs/dev/scientific-hurdles.md`.
 
 ## Open decisions — all closed (2026-08-10)

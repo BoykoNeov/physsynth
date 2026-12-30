@@ -1,6 +1,7 @@
 # Tone holes: open them and the note goes up
 
-Asked for by the human, 2026-12-29. Part 1, the core, is done; the pages are not started (§6).
+Asked for by the human, 2026-12-29. The core is done, and so are six holes under
+the fingers on the reed page (§6).
 
 ## 1. What a hole is
 
@@ -76,7 +77,7 @@ ruler (`cargo run --release -p physsynth-core --example tone_hole_probe`):
 
 ## 5. Bars
 
-Eleven in core's `tests/tone_hole.rs`, four in the ruler's module.
+Twelve in core's `tests/tone_hole.rs`, four in the ruler's module.
 
 | claim | measured |
 |---|---|
@@ -97,7 +98,77 @@ until a wide hole in a thin wall joined the peaks (-1.8 c planted, +0.2 c not).
 `tube_resonance` counts partials as peaks of `wind_tuning::input_impedance` once a tube has holes: past
 the frequency where open holes let the wave by, they are no longer evenly spaced.
 
-## 6. Next: the human's call
+## 6. On the reed page
 
-- **On the pages:** a set of holes with fingers to lift, or a scale to play with holes placed for it.
-- **Fingers that move during a note.** The core takes one fingering per run.
+Six holes under six fingers, on the cylinder with real losses. Request key `fingers`, six letters from the
+reed down: `x` a finger on its hole, `o` one lifted; without it the page is as it was. Hole and wall are the tube's
+proportions (half its width, half its radius).
+
+**The fingers only open and shut holes.** Tube and holes follow from the other controls alone, so that lifting
+one finger after another from the open end plays a major scale:
+
+- *Musical controls:* the pitch is the note with every finger down, and the scale is what the reed **plays**. It
+  pulls each note flat by its own amount, and one allowance for all left up to 28 cents. So the server
+  plays all seven, moves each hole by what its note missed, and repeats until all are within 1 cent
+  (`viewer/src/fingers.rs`). Two to nine seconds on four cores; the last instrument is remembered,
+  so the next fingering takes about two. Another breath or reed is another instrument, as for the tube's length.
+- *Physics controls:* the length is given, and the scale is the tube's own notes', solved in core
+  (`RealTube::with_scale`).
+
+Measured at 0.5 s, reed 2500 Hz: within 1 cent of the scale from 10 to 24 mm wide, 65 and 147 Hz, breath
+0.4 to 1. Refused, with the reason: a tube too wide for its length (the semitone's two holes would overlap; 16 mm
+at 300 Hz), one so narrow the reed finds no note (8 mm at 147 Hz), a cone or a bell. After four rounds
+the page draws what it has and says how many cents off the note is.
+
+Bars: `viewer/tests/fingers.rs` (six), core's `the_holes_are_placed_for_a_scale`, two browser cases that also
+check the pitch named beside the play button.
+
+**Plants, each red (12):** a step of the scale; the fingers counted from the wrong end; one reach for every finger;
+the reach backwards; the hole's width; holes not moved after playing; the scale played with another step count than
+the render; the remembered instrument blind to the reed, or to the tube; the render named by the lowest note; the
+expected note blind to the holes; the physics page's fingers never lifting. The one before last passed until a
+reed too gently blown to speak had a bar.
+
+## 7. Next: the human's call
+
+- **Holes on the cone and the bell,** and on the bore page.
+- **Moving fingers on the reed page** (slurs, trills, the scale in one breath): the core has them (§8), no page does.
+
+## 8. Fingers that move during a note
+
+Asked for by the human, 2026-12-30. `Params::with_fingers(Finger { rim, lift })` puts one over every hole;
+`Bore::move_fingers(&heights)` before a step puts them at those heights (m); `ReedBore` passes it on.
+
+**The physics.** A finger at height `g` leaves a flat ring-shaped slit from the hole's radius `b` to the finger's
+`b + w`. Its air is in series with the hole's: a mass `rho ln(1 + w/b) / (2 pi g)` and a viscous drag
+`6 mu ln(1 + w/b) / (pi g^3)` (both less their value at `lift`, so a lifted finger is no finger). The hole's own
+small differences between open and shut (§1) follow the share of the outflow's mass that is the hole's own.
+
+**The step.** The drag is one more resistance in the trapezoidal branch, passive at any height. When a finger has
+moved, every mass that changed keeps its momentum, not its flow. That changes its energy: the finger works
+against the suction under it. `Bore::finger_work` books it, so energy + wall loss - finger work is constant.
+A finger that lands stops the flow; the air outside rings on alone.
+
+**Bars**, twelve in core's `tests/moving_fingers.rs` and one beside the code:
+
+| claim | measured |
+|---|---|
+| a finger at rest, up or down, is the still hole | to the bit |
+| books, three fingers thrown about, one from end to end in a step | 7e-15 |
+| a jar leaks under a finger 18 and 25 µm up as through a slit | time constant to 4 digits |
+| a jar rings on the mass in the slit | 1e-3 or better |
+| a slow finger keeps a ringing jar's energy over its pitch (Ehrenfest), down and up an octave | 5e-5 |
+| a finger 1e-9 m from down is as good as down, and lifting only raises the note | 0.009 c |
+| the air outside rings on after a finger lands; a hovering finger only takes energy; a kick is answered as the impedance says | |
+| a reed slurs up a tone and back in 15 ms each: the three notes against the still fingerings' | 0.13 c |
+
+**Plants, 20 red:** the slit's mass doubled, its drag doubled or going as `g^2`, a fixed density, half its rim, the
+lifted finger still felt; the flow kept instead of the momentum, the walls' memory not following; the work of a mass
+that changes, or of a landing, not booked, a landed finger's flow kept, the drag's heat lost, the reed's book without
+the work; the drag left out of the impedance; the outside silent once a finger lands; no blend between the open and
+shut shapes; the masses beside the bore's left as they were; fingers forgotten when walls are added; all starting up;
+no check that a hole can open. Three passed until they had bars of their own (the memory, the outside, the blend).
+Not clamping a height above the lift changes nothing.
+
+**Not modelled:** the air the finger itself pushes (a key's pop), the jet through a narrow slit, and how a hovering
+finger covers the outside of the hole.

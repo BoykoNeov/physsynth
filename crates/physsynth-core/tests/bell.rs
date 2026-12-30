@@ -26,6 +26,7 @@ const TUBE: RealTube = RealTube {
     rho0: 0.9,
     c0: 371.0,
     air: GAS,
+    holes: None,
 };
 
 /// The radius the pages promise: straight for three quarters, then `cosh` to three times the width.

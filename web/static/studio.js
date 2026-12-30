@@ -80,6 +80,7 @@ const PRESETS = [
   ]],
   ["Winds", [
     ["Clarinet, low note", "model=reed&domain=radiating&controls=musical&f0=146.83&audio_duration=1"],
+    ["Clarinet, six holes, playing sol", "model=reed&domain=radiating&controls=musical&fingers=xxoooo&f0=146.83&audio_duration=1"],
     ["Clarinet with a bell", "model=reed&domain=radiating&controls=musical&shape=bell&f0=146.83&audio_duration=1"],
     ["Sax-like cone, low note", "model=reed&domain=radiating&controls=musical&shape=cone&width_mm=12&f0=146.83&audio_duration=1"],
     ["Pop of a tube", "model=bore&domain=radiating&controls=musical&f0=146.83"],
@@ -203,6 +204,11 @@ let basePitch = null;               // Hz, or null when the page has no pitch to
 // The pitch of the render on the page, and whether it is the note itself (solved for, or measured
 // on the run) or the model's nominal fundamental, which stiffness, a bridge or a blow can move.
 function pitchOf(data) {
+  // With tone holes the pitch asked for is the lowest note's; this one was read off the run.
+  const holes = data.meta && data.meta.holes;
+  if (holes) {
+    return holes.played ? { hz: holes.played, exact: true } : { hz: holes.own, exact: false };
+  }
   const t = data.tuning, sp = (data.meta && data.meta.spectrum) || {};
   const bowed = data.model === "bow" && Number.isFinite(sp.pitch_cents)
     ? Math.pow(2, sp.pitch_cents / 1200) : 1;
