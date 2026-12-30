@@ -188,3 +188,9 @@ energy book has the fingers' work in it.
 
 Measured, reed 2500 Hz, 16 mm, D3: slur and scale notes within 0.4 cents of the same fingerings held; books to 1e-13.
 Bars: `viewer/tests/slurs.rs` (six; the slur's notes also by a Fourier reading), three browser cases.
+
+**Plants, 15 red:** fingers that never move, move late, or lift from the reed down; no way down from the top; a trill that does not
+return; the travel time or the trill's rate ignored; a finger that moves at one speed; the fingers' work off the
+books, or with the wrong sign; the picture taken at the end; the spectrum of the whole run (it passed until the scale's
+last note had a bar); a note read into the next; short notes not played held; a held note let past 1 s. Building the
+tube with the last fingering changes nothing: the fingers are put right before the first step.

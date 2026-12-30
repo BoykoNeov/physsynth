@@ -147,6 +147,21 @@ fn a_scale_goes_up_from_where_it_starts_and_down_from_the_top() {
     assert_eq!(letters(&scale("oxxooo")), ["oxxooo", "oxoooo", "oooooo"]);
     let down: Vec<&str> = all.iter().rev().copied().collect();
     assert_eq!(letters(&scale("oooooo")), down);
+    // The spectrum is the last note's alone: nothing of the one before it.
+    let spectrum = &out["meta"]["spectrum"];
+    let list =
+        |key: &str| -> Vec<f64> { spectrum[key].as_array().unwrap().iter().map(f).collect() };
+    let (freq, mag) = (list("freq"), list("mag"));
+    let loudest = |hz: f64| {
+        let near = freq
+            .iter()
+            .zip(&mag)
+            .filter(|(f, _)| (*f / hz - 1.0).abs() < 0.03);
+        near.map(|(_, &m)| m).fold(0.0, f64::max)
+    };
+    let left = loudest(notes[5]) / loudest(notes[6]);
+    println!("la against ti: {left:.3}");
+    assert!(left < 0.2, "{left}");
     // Every one of these books has fingers in it.
     assert_eq!(out["energy"]["balance"]["measured"]["pass"], true);
 }
