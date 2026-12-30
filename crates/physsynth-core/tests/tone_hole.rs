@@ -10,7 +10,10 @@ use physsynth_core::bore::{Bore, End, Params};
 use physsynth_core::reed::{self, ReedBore};
 use physsynth_core::tone_hole::{HoleError, Lengths, ToneHole};
 use physsynth_core::wall_loss::{WallAir, AIR};
-use physsynth_core::wind_tuning::{input_impedance, read_played_note, tube_resonance, Heard};
+use physsynth_core::wind_tuning::{
+    input_impedance, read_played_note, reed_reach, tube_resonance, Heard, RealTube, RealTubeError,
+    Shape,
+};
 use std::f64::consts::PI;
 
 /// A gas unlike air in every number.
@@ -436,4 +439,61 @@ fn a_reed_plays_the_note_the_fingers_ask_for() {
         last = played;
         assert!(worst < 1e-10 * (s.energy() + s.bore().wall_loss()).abs().max(1e-3));
     }
+}
+
+/// Lifting one finger after another plays a major scale, and a length the tube is made to act longer by
+/// moves each hole as that length would.
+#[test]
+fn the_holes_are_placed_for_a_scale() {
+    let bare = RealTube {
+        shape: Shape::Cylinder,
+        radius: 6.5e-3,
+        n: 96,
+        end: End::Unflanged,
+        rho0: 0.9,
+        c0: 361.0,
+        air: GAS,
+        holes: None,
+    };
+    let steps = [0.0, 200.0, 400.0, 500.0, 700.0, 900.0, 1100.0];
+    let l = 0.47;
+    for reach in [[0.0; 7], [9e-3, 11e-3, 8e-3, 12e-3, 10e-3, 7e-3, 13e-3]] {
+        let tube = bare.with_scale(l, &reach).unwrap();
+        let holes = tube.holes.unwrap();
+        assert!(holes
+            .iter()
+            .all(|h| !h.open && h.radius == 3.25e-3 && h.height == 3.25e-3));
+        assert!(holes.windows(2).all(|h| h[1].x > h[0].x));
+        let acts = |lifted: usize| {
+            let p = tube
+                .fingered(&std::array::from_fn(|i| i + lifted >= 6))
+                .at(l)
+                .unwrap();
+            // Counted, so that a fingering that opened nothing would show.
+            let open = p
+                .tone_holes
+                .as_ref()
+                .unwrap()
+                .list()
+                .iter()
+                .filter(|h| h.open)
+                .count();
+            assert_eq!(open, lifted);
+            361.0 / (4.0 * tube_resonance(&p, 1).unwrap().0) + reach[lifted]
+        };
+        let lowest = acts(0);
+        for (lifted, up) in steps.iter().enumerate() {
+            let cents = 1200.0 * (lowest / acts(lifted)).log2();
+            assert!((cents - up).abs() < 0.03, "{lifted} lifted: {cents}");
+        }
+    }
+    // What the reach stands for.
+    let reach = reed_reach(200.0, 195.0, 361.0);
+    assert!((361.0 / (4.0 * (361.0 / 800.0 + reach)) - 195.0).abs() < 1e-10);
+    // A tube with no room for them.
+    let short = bare.with_scale(0.06, &[0.0; 7]);
+    assert!(
+        matches!(short, Err(RealTubeError::Holes(_) | RealTubeError::NoScale)),
+        "{short:?}"
+    );
 }

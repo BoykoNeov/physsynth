@@ -587,8 +587,8 @@ threads from here as the project matures; each bullet is a seed, not a spec.
   what frequency one pressure per cross-section holds, against the whole sound field
   (`physsynth_analysis::flare`). Not modelled: a flanged or flared mouth's radiation, and the
   higher modes of a wide tube. **Tone holes are done in the core** (2026-12-29, `docs/dev/tone-hole-plan.md`): open or
-  under a finger, passive at `λ = 1`, first notes within 0.3 cents of transfer-matrix theory. No page has them
-  yet, a fingering lasts a whole run, and holes do not hear each other through the air outside.
+  under a finger, passive at `λ = 1`, first notes within 0.3 cents of transfer-matrix theory. The reed
+  page has six under the fingers, placed so that the played notes make a scale. A fingering lasts a whole run, and holes do not hear each other through the air outside.
 
 ### C. Numerical-methods frontier
 

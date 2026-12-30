@@ -734,6 +734,49 @@ const TUBE_SHAPES = {
 function tubeShape() {
   return realTube() ? $("wind-shape").value : "cylinder";
 }
+// The reed's fingers: "" is a tube without holes, else a letter per hole from the reed down, x for a finger
+// on it and o for one lifted. The seven that lift from the open end up are a major scale, and lead the list.
+const FINGERS = 6;
+const fingerDots = (f) => [...f].map((c) => (c === "x" ? "●" : "○")).join("");
+function buildFingers() {
+  const names = ["do — every finger down", "re", "mi", "fa", "sol", "la", "ti — every finger lifted"];
+  const options = [["", "None"]];
+  names.forEach((name, n) => options.push(["x".repeat(FINGERS - n) + "o".repeat(n), name]));
+  const scale = options.map(([f]) => f);
+  for (let bits = 0; bits < 2 ** FINGERS; bits++) {
+    const f = bits.toString(2).padStart(FINGERS, "0").replace(/0/g, "x").replace(/1/g, "o");
+    if (!scale.includes(f)) options.push([f, `cross-fingering ${fingerDots(f)}`]);
+  }
+  $("wind-fingers").innerHTML = options.map(([v, l]) => `<option value="${v}">${l}</option>`).join("");
+  for (let i = 0; i < FINGERS; i++) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip";
+    b.addEventListener("click", () => {
+      const f = [...$("wind-fingers").value];
+      f[i] = f[i] === "x" ? "o" : "x";
+      $("wind-fingers").value = f.join("");
+      $("wind-fingers").dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    $("finger-row").append(b);
+  }
+}
+// Tone holes are the reed's cylinder's, with real losses.
+const canHaveHoles = () => modelSel.value === "reed" && realTube() && tubeShape() === "cylinder";
+const fingering = () => (canHaveHoles() ? $("wind-fingers").value : "");
+function showFingers() {
+  $("wind-fingers-field").hidden = !canHaveHoles();
+  const f = fingering();
+  $("finger-row").hidden = !f;
+  [...$("finger-row").children].forEach((b, i) => {
+    const down = f[i] === "x";
+    b.textContent = down ? "●" : "○";
+    b.setAttribute("aria-pressed", String(down));
+    b.setAttribute("aria-label", `Finger on hole ${i + 1} of ${FINGERS} from the reed`);
+    b.title = `Hole ${i + 1} from the reed: ${down ? "lift the finger" : "put the finger down"}`;
+  });
+}
+
 function limitTubeWidth() {
   const inp = sliders.width_mm;
   if (!inp) return;
@@ -1010,6 +1053,7 @@ function updateVisibility() {
   if (wind) showParam("bell_ratio_exp", !realTube() && domainSel.value === "radiating");
   $("wind-losses-field").hidden = !wind || musical;
   $("wind-shape-field").hidden = !realTube();
+  showFingers();
   limitTubeWidth();
   $("coupled-detune-field").hidden = !(coupledMusical && m === "sympathetic"
                                        && domainSel.value !== "normal");
@@ -1813,7 +1857,7 @@ if (domainSel) domainSel.addEventListener("change", () => {
   scheduleAuto();
 });
 // The control set and the plate's and the drum's selects re-gate the panel and re-render.
-for (const sel of [controlsSel, $("wind-losses"), $("wind-shape"), $("plate-material"), $("plate-set-by"), $("plate-grain"),
+for (const sel of [controlsSel, $("wind-losses"), $("wind-shape"), $("wind-fingers"), $("plate-material"), $("plate-set-by"), $("plate-grain"),
                    $("drum-head"), $("drum-set-by"), $("drumroom-walls"), $("string-material"),
                    $("coupled-ring"), $("coupled-split"), $("coupled-detune"), $("coupled-sweep")]) {
   if (sel) sel.addEventListener("change", () => {
@@ -1880,6 +1924,7 @@ function gatherParams() {
     p.controls = controlsSel.value;
     p.losses = realTube() ? "real" : "flat";
     if (tubeShape() !== "cylinder") p.shape = tubeShape();
+    if (fingering()) p.fingers = fingering();
   }
   for (const k in sliders) p[k] = +sliders[k].value * (scaleOf[k] || 1);
   if (nonlinearChk) p.nonlinear = nonlinearChk.checked;
@@ -2014,7 +2059,9 @@ function showTuning(data) {
   // The wind pages (wind loss plan §8): the tube the pitch asked for, and each partial's ring time.
   if (t.kind === "bore" || t.kind === "reed") {
     const rings = t.partials.slice(0, 4).map((q) => `${Number(q.f).toFixed(1)} Hz ${g(q.t60)} s`);
-    hint.textContent = `→ L = ${g(t.L)} m, ${g(t.width_mm)} mm wide`
+    const holes = data.meta && data.meta.holes;
+    hint.textContent = (holes ? "With every finger down: " : "")
+      + `→ L = ${g(t.L)} m, ${g(t.width_mm)} mm wide`
       + `${t.kind === "reed" ? `; found in ${t.runs} runs` : ""}. The tube's partials and how long `
       + `each rings: ${rings.join(", ")}. ${t.warn ? "⚠ " : ""}${t.message}`;
     hint.style.color = t.warn ? "var(--accent-2)" : "var(--muted)";
@@ -3060,6 +3107,22 @@ function drawBore(idx) {
     if (shape) for (let i = 0; i < width; i++) g.lineTo(px(i), midY + s * half(i));
     else { g.moveTo(xL, midY + s * wall); g.lineTo(xR, midY + s * wall); }
     g.stroke();
+  }
+
+  // Tone holes: gaps in the upper wall, their length to scale but never too small to see, each with a
+  // finger on it or not.
+  const holes = payload && payload.meta && payload.meta.holes;
+  if (holes) {
+    const metre = (xR - xL) * holes.at[0] / holes.x[0];
+    const r = Math.max(4, 0.5 * holes.width_mm / 1000 * metre), y = midY - wall;
+    holes.at.forEach((at, i) => {
+      const x = xL + at * (xR - xL);
+      g.strokeStyle = "#0e1116"; g.lineWidth = 5;
+      g.beginPath(); g.moveTo(x - r, y); g.lineTo(x + r, y); g.stroke();
+      g.beginPath(); g.ellipse(x, y - 4, r + 1, 4, 0, 0, 7);
+      if (holes.fingers[i] === "x") { g.fillStyle = "#e0b050"; g.fill(); }
+      else { g.strokeStyle = "#8b98a8"; g.lineWidth = 1; g.stroke(); }
+    });
   }
 
   // The envelope: max|p(x)| over the WHOLE run, drawn as a static band. This is the only thing on
@@ -4518,7 +4581,8 @@ function drawReedSignature() {
   g.fillText(spoke ? "the note SPEAKS" : "did not speak (too gentle — correct physics)", pad + 6, H - pad + 14);
   const pit = sw.pitch;
   const lines = [];
-  const shape = payload.meta.shape;
+  const shape = payload.meta.shape, holes = payload.meta.holes;
+  if (holes) lines.push(holes.note);
   if (shape) {
     lines.push(shape.note);
     if (shape.jumped) {
@@ -4537,7 +4601,7 @@ function drawReedSignature() {
     lines.push(
       `pitch is the AIR COLUMN's: f_reed +${pit.reed_change_pct}% buys only ` +
       `${pit.pitch_change_pct > 0 ? "+" : ""}${pit.pitch_change_pct}% of pitch ` +
-      `(${pit.cents[0]} → ${pit.cents[1]} cents vs ${shape ? `the ideal ${shape.kind}` : "c/4L"}; a stiffer reed lands closer — ` +
+      `(${pit.cents[0]} → ${pit.cents[1]} cents vs ${holes ? "the tube's own note" : shape ? `the ideal ${shape.kind}` : "c/4L"}; a stiffer reed lands closer — ` +
       `its compliance is an end correction)`);
   }
   if (sp && sp.applies) {
@@ -6886,7 +6950,8 @@ function applyUrlParams(q) {
   if (c && controlsSel && [...controlsSel.options].some((o) => o.value === c)) controlsSel.value = c;
   for (const [key, id] of [["material", "plate-material"], ["set_by", setBySelId()],
                            ["grain", "plate-grain"], ["head", "drum-head"],
-                           ["losses", "wind-losses"], ["shape", "wind-shape"], ["walls", "drumroom-walls"], ["string_material", "string-material"],
+                           ["losses", "wind-losses"], ["shape", "wind-shape"], ["fingers", "wind-fingers"],
+                           ["walls", "drumroom-walls"], ["string_material", "string-material"],
                            ["split", "coupled-split"], ["detune_tuning", "coupled-detune"],
                            ["sweep_grid", "coupled-sweep"]]) {
     const v = q.get(key), sel = $(id);
@@ -6916,7 +6981,7 @@ function applyUrlSliders(q) {
     if (key === "model" || key === "domain" || key === "view") return;
     // The plate's selects, set by applyUrlParams; a value no option carries is reported, not
     // swallowed (the rule above, for a select).
-    const selId = { controls: "controls", losses: "wind-losses", shape: "wind-shape", material: "plate-material", set_by: setBySelId(),
+    const selId = { controls: "controls", losses: "wind-losses", shape: "wind-shape", fingers: "wind-fingers", material: "plate-material", set_by: setBySelId(),
                     grain: "plate-grain", head: "drum-head", walls: "drumroom-walls",
                     string_material: "string-material", split: "coupled-split",
                     detune_tuning: "coupled-detune", sweep_grid: "coupled-sweep" }[key];
@@ -6951,7 +7016,8 @@ function applyUrlSliders(q) {
 }
 
 // The page's other controls and what index.html opens them at, by request key.
-const SELECTS = [["losses", "wind-losses"], ["shape", "wind-shape"], ["material", "plate-material"], ["grain", "plate-grain"], ["head", "drum-head"],
+const SELECTS = [["losses", "wind-losses"], ["shape", "wind-shape"], ["fingers", "wind-fingers"],
+                           ["material", "plate-material"], ["grain", "plate-grain"], ["head", "drum-head"],
                  ["walls", "drumroom-walls"], ["string_material", "string-material"],
                  ["split", "coupled-split"], ["detune_tuning", "coupled-detune"],
                  ["sweep_grid", "coupled-sweep"]];
@@ -7005,6 +7071,7 @@ function currentQuery() {
 }
 
 buildSliders();
+buildFingers();
 loadQuery(new URLSearchParams(location.search));
 speedVal.textContent = speed.toFixed(3) + "×";
 requestAnimationFrame(tick);

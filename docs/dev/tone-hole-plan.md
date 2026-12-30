@@ -1,6 +1,7 @@
 # Tone holes: open them and the note goes up
 
-Asked for by the human, 2026-12-29. Part 1, the core, is done; the pages are not started (§6).
+Asked for by the human, 2026-12-29. The core is done, and so are six holes under
+the fingers on the reed page (§6).
 
 ## 1. What a hole is
 
@@ -76,7 +77,7 @@ ruler (`cargo run --release -p physsynth-core --example tone_hole_probe`):
 
 ## 5. Bars
 
-Eleven in core's `tests/tone_hole.rs`, four in the ruler's module.
+Twelve in core's `tests/tone_hole.rs`, four in the ruler's module.
 
 | claim | measured |
 |---|---|
@@ -97,7 +98,32 @@ until a wide hole in a thin wall joined the peaks (-1.8 c planted, +0.2 c not).
 `tube_resonance` counts partials as peaks of `wind_tuning::input_impedance` once a tube has holes: past
 the frequency where open holes let the wave by, they are no longer evenly spaced.
 
-## 6. Next: the human's call
+## 6. On the reed page
 
-- **On the pages:** a set of holes with fingers to lift, or a scale to play with holes placed for it.
-- **Fingers that move during a note.** The core takes one fingering per run.
+Six holes under six fingers, on the cylinder with real losses. Request key `fingers`, six letters from the
+reed down: `x` a finger on its hole, `o` one lifted; without it the page is as it was. Hole and wall are the tube's
+proportions (half its width, half its radius).
+
+**The fingers only open and shut holes.** Tube and holes follow from the other controls alone, so that lifting
+one finger after another from the open end plays a major scale:
+
+- *Musical controls:* the pitch is the note with every finger down, and the scale is what the reed **plays**. It
+  pulls each note flat by its own amount, and one allowance for all left up to 28 cents. So the server
+  plays all seven, moves each hole by what its note missed, and repeats until all are within 1 cent
+  (`viewer/src/fingers.rs`). Two to nine seconds on four cores; the last instrument is remembered,
+  so the next fingering takes about two. Another breath or reed is another instrument, as for the tube's length.
+- *Physics controls:* the length is given, and the scale is the tube's own notes', solved in core
+  (`RealTube::with_scale`).
+
+Measured at 0.5 s, reed 2500 Hz: within 1 cent of the scale from 10 to 24 mm wide, 65 and 147 Hz, breath
+0.4 to 1. Refused, with the reason: a tube too wide for its length (the semitone's two holes would overlap; 16 mm
+at 300 Hz), one so narrow the reed finds no note (8 mm at 147 Hz), a cone or a bell. After four rounds
+the page draws what it has and says how many cents off the note is.
+
+Bars: `viewer/tests/fingers.rs` (five), core's `the_holes_are_placed_for_a_scale`, two browser cases that also
+check the pitch named beside the play button.
+
+## 7. Next: the human's call
+
+- **Holes on the cone and the bell,** and on the bore page.
+- **Fingers that move during a note** (slurs, trills). The core takes one fingering per run.

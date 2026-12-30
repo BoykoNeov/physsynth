@@ -26,6 +26,7 @@ use physsynth_core::wind_tuning::{
 use serde_json::{json, Map, Value};
 
 use crate::energy::{energy_block, EnergyOpts};
+use crate::fingers::{self, Asked, Instrument};
 use crate::py::{
     b64f32, finite_list, float_to_int, int, max_abs, np_mean, num, py_str, repr_str, round_int,
     round_nd,
@@ -77,6 +78,7 @@ pub const REED_PITCH_FREEDS: [f64; 2] = [2000.0, 3000.0];
 pub const REED_F0_DEFAULT: f64 = 146.83;
 
 /// What the musical controls found (wind mapping plan §6).
+#[derive(Debug, Clone, Copy)]
 pub struct Musical {
     pub f0: f64,
     pub tuning: ReedTuning,
@@ -99,6 +101,8 @@ pub struct Info {
     pub radiating: bool,
     pub far_end: FarEnd,
     pub musical: Option<Musical>,
+    /// The musical controls' instrument, when it has tone holes.
+    pub instrument: Option<Instrument>,
 }
 
 impl Info {
@@ -114,10 +118,25 @@ impl Info {
     fn bell(&self) -> bool {
         self.radiating && self.real().is_none()
     }
+
+    /// The tube, when it has tone holes.
+    fn holed(&self) -> Option<&RealTube> {
+        self.real().filter(|t| t.holes.is_some())
+    }
+
+    /// The note the tube is expected to sound: its own with this fingering, or without holes its ideal one.
+    fn note(&self) -> Result<f64, Refusal> {
+        match self.holed() {
+            Some(tube) => fingers::own_note(tube, self.l),
+            None => Ok(note_scale(&self.far_end)? * C0_AIR / (4.0 * self.l)),
+        }
+    }
 }
 
 /// What the tube loses, and where: the flat tube's end, or a real tube.
 #[derive(Clone, Copy)]
+// Copied a few times a render, so its size costs nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum FarEnd {
     /// No wall loss; the ideal open end, or a bell of this resistance.
     Flat(End, f64),
@@ -195,7 +214,7 @@ fn pf(x: f64) -> String {
 /// The page's reed on a tube of length `l`, run for `steps` steps: its
 /// mouthpiece pressure, sample rate and closing pressure. What the musical search plays, and
 /// the render is the same rig run the same way.
-fn mouthpiece_run(
+pub fn mouthpiece_run(
     l: f64,
     n: usize,
     far_end: FarEnd,
@@ -230,14 +249,17 @@ const REGISTER_CENTS: f64 = 600.0;
 /// The musical controls (wind mapping plan §3, §6): the tube length at which the reed PLAYS `f0`,
 /// searched on runs of the render's own rig and length.
 /// Every way the search can fail is refused in the terms of what to change.
-fn musical_tube(
-    p: &Value,
+///
+/// With `holes` the tube has tone holes, all shut, placed at every length tried for these reaches
+/// ([`fingers::place`]); and a length near the one wanted to start from, if one is known.
+pub fn musical_tube(
+    f0: f64,
     n: usize,
     far_end: FarEnd,
     reed: (f64, f64, f64),
     audio_dur: f64,
+    holes: Option<(&[f64; 7], Option<f64>)>,
 ) -> Result<Musical, Refusal> {
-    let f0 = fnum(p, "f0", REED_F0_DEFAULT)?;
     let scale = note_scale(&far_end)?;
     // fs = c0 N / L, and the reed plays flat of its tube's own note: a pitch whose own tube is
     // already over the budget cannot fit.
@@ -258,7 +280,12 @@ fn musical_tube(
         )));
     }
     let failed = std::cell::RefCell::new(None);
-    let found = tune_reed_length(f0, scale * C0_AIR, &ReedSearch::default(), |l| {
+    // The search starts from `c0 / 4 f0`, for this `c0`.
+    let speed = match holes {
+        Some((_, Some(l))) => 4.0 * f0 * l,
+        _ => scale * C0_AIR,
+    };
+    let found = tune_reed_length(f0, speed, &ReedSearch::default(), |l| {
         // The render's own spelling of fs and of its step count.
         let steps = round_int(audio_dur * (C0_AIR / (REED_LAMBDA * (l / n as f64)))).max(1);
         if steps > REED_WORK_MAX {
@@ -269,7 +296,13 @@ fn musical_tube(
             )));
             return Err("budget".into());
         }
-        match mouthpiece_run(l, n, far_end, reed, steps as usize) {
+        let built = match (holes, far_end) {
+            (Some((reach, _)), FarEnd::Real(tube)) => {
+                fingers::place(&tube, l, reach).map(FarEnd::Real)
+            }
+            _ => Ok(far_end),
+        };
+        match built.and_then(|end| mouthpiece_run(l, n, end, reed, steps as usize)) {
             Ok((sig, fs, pc)) => Ok(read_played_note(
                 &sig,
                 fs,
@@ -498,13 +531,29 @@ fn build(p: &Value, audio_dur: f64) -> Result<(ReedBore, Info), Refusal> {
     }
     let radiating = domain == "radiating";
     let ratio = scalar_pow(10.0, ratio_exp);
-    let real = wind::real_tube(p, radiating, n as usize)?;
-    let mut musical = None;
+    let mut real = wind::real_tube(p, radiating, n as usize)?;
+    let fingering = fingers::parse(p, real.as_ref())?;
+    let (mut musical, mut instrument) = (None, None);
     if let (true, Some(tube)) = (crate::bore::is_musical(p), real) {
         let reed = (gamma, f_reed, q_reed);
-        let m = musical_tube(p, n as usize, FarEnd::Real(tube), reed, audio_dur)?;
+        let f0 = fnum(p, "f0", REED_F0_DEFAULT)?;
+        let m = if let Some(open) = &fingering {
+            let made = fingers::instrument(&Asked {
+                f0,
+                tube,
+                reed,
+                audio_dur,
+            })?;
+            real = Some(made.tube.fingered(open));
+            instrument = Some(made);
+            made.musical
+        } else {
+            musical_tube(f0, n as usize, FarEnd::Real(tube), reed, audio_dur, None)?
+        };
         l = m.tuning.l;
         musical = Some(m);
+    } else if let (Some(tube), Some(open)) = (real, &fingering) {
+        real = Some(fingers::place(&tube, l, &[0.0; 7])?.fingered(open));
     }
     if real.is_none() && !(BORE_R_RATIO_MIN..=BORE_R_RATIO_MAX).contains(&ratio) {
         return Err(Refusal::Param(format!(
@@ -543,6 +592,7 @@ fn build(p: &Value, audio_dur: f64) -> Result<(ReedBore, Info), Refusal> {
         radiating,
         far_end,
         musical,
+        instrument,
     };
     Ok((rb, info))
 }
@@ -670,7 +720,7 @@ fn sweep_block(info: &Info) -> Result<Value, Refusal> {
         }
     }
 
-    let f1 = note_scale(&info.far_end)? * C0_AIR / (4.0 * info.l);
+    let f1 = info.note()?;
     let mut pitches = Vec::with_capacity(2);
     for fr in REED_PITCH_FREEDS {
         let mut r = fresh(0.51, fr)?;
@@ -873,7 +923,7 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
 
     let (mut rb, info) = build(p, audio_dur)?;
     let (fs, l) = (info.fs, info.l);
-    let f1 = note_scale(&info.far_end)? * C0_AIR / (4.0 * l);
+    let f1 = info.note()?;
     let n_steps = round_int(audio_dur * fs).max(1);
     if n_steps > REED_WORK_MAX {
         return Err(Refusal::Param(format!(
@@ -905,10 +955,11 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     // few bins wide (mapping plan §6). A flat tube in the physics controls keeps the nominal one.
     // A cone's reed may be an octave up, on the second partial: on a shaped tube it is read by ear, not
     // looked for beside the first.
-    let shaped = info.real().filter(|t| t.shape != Shape::Cylinder);
+    // So is one with tone holes, whatever the fingers do.
+    let by_ear = info.holed().is_some() || info.real().is_some_and(|t| t.shape != Shape::Cylinder);
     let anchor = match (&info.musical, info.real()) {
-        (Some(m), _) => m.tuning.played,
-        (None, Some(_)) if shaped.is_some() => {
+        (Some(m), _) if info.holed().is_none() => m.tuning.played,
+        (_, Some(_)) if by_ear => {
             match read_played_note(
                 &r.pickup[1..],
                 fs,
@@ -921,7 +972,7 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
                 _ => f1,
             }
         }
-        (None, Some(tube)) => {
+        (_, Some(tube)) => {
             let own = wind::partial(tube, l, 1)?.map_or(f1, |(f, _)| f);
             let tail = &r.pickup[tail0..];
             let mean = np_mean(tail);
@@ -963,7 +1014,9 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
         },
     );
     let sweep = sweep_block(&info)?;
-    let tuned = info.musical.as_ref().zip(info.real());
+    // With tone holes, the tuning is the lowest note's, whatever the fingers do.
+    let lowest = info.instrument.as_ref().map(|i| &i.tube).or(info.real());
+    let tuned = info.musical.as_ref().zip(lowest);
     let tuning = tuned.map(|(m, tube)| -> Result<Value, Refusal> {
         let mut t = tuning_block(m, tube, audio_dur)?;
         // The render read the way the search read its runs: the same rig run the same way, so
@@ -976,11 +1029,14 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
             REED_SPEAK_GATE,
             f1,
         );
+        let lifted = info
+            .holed()
+            .is_some_and(|t| t.holes.iter().flatten().any(|h| h.open));
         t["render_played"] = match heard {
-            Heard::Note { f, .. } => num(f),
+            Heard::Note { f, .. } if !lifted => num(f),
             _ => Value::Null,
         };
-        let (buzz_hz, buzz_db) = grid_buzz(&r.pickup[tail0..], fs, m.tuning.played);
+        let (buzz_hz, buzz_db) = grid_buzz(&r.pickup[tail0..], fs, anchor);
         let audible = 0.5 * fs < BUZZ_AUDIBLE_HZ && buzz_db > BUZZ_WARN_DB;
         t["buzz_hz"] = num(buzz_hz);
         t["buzz_db"] = num(buzz_db);
@@ -1060,6 +1116,10 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
         out["meta"]["budget"]["wall_frac"] = num(round_nd(last(&r.walls) / breath, 4));
         out["meta"]["width_mm"] = num(2e3 * tube.radius);
         out["meta"]["ring"] = json!({"partials": wind::partials_json(tube, l, 5)?});
+        let sounds = spoke.then_some(anchor);
+        if let Some(holes) = fingers::holes_json(tube, l, sounds, info.instrument.as_ref())? {
+            out["meta"]["holes"] = holes;
+        }
         if let Some(mut shape) = wind::shape_json(tube, l)? {
             shape["jumped"] = json!(spoke && 1200.0 * (anchor / f1).log2() > REGISTER_CENTS);
             out["meta"]["shape"] = shape;

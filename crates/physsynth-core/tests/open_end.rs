@@ -361,6 +361,7 @@ fn the_tuned_tube_sounds_its_pitch() {
         rho0: 0.9,
         c0: 371.0,
         air: GAS,
+        holes: None,
     };
     let home = RealTube {
         shape: Shape::Cylinder,
@@ -370,6 +371,7 @@ fn the_tuned_tube_sounds_its_pitch() {
         rho0: 1.2041,
         c0: 343.0,
         air: AIR,
+        holes: None,
     };
     let walls_only = RealTube {
         end: End::Open,
