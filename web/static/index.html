@@ -524,14 +524,24 @@
            already provides physically.
            Real losses (wind loss plan §8) are the switch beside it: viscous and thermal walls and a
            plain pipe end, all set by the tube's width and all booked. The musical controls always
-           use them, so the switch hides there. -->
+           use them, so the switch hides there. The shape (cone bore plan §7) is a real tube's only:
+           the cone's proportions are set for the player, and it always has its mouthpiece. So are the bell's
+           (§8), and the read-out says how high its one-pressure theory is to be trusted. -->
       <fieldset class="group" data-show="bore reed">
-        <legend>Tube losses</legend>
+        <legend>Tube</legend>
         <label class="field" id="wind-losses-field">
           <span>Losses</span>
           <select id="wind-losses">
             <option value="flat">Simple — a bell with one R/Z₀</option>
             <option value="real">Real — walls and open end, by width</option>
+          </select>
+        </label>
+        <label class="field" id="wind-shape-field">
+          <span>Shape</span>
+          <select id="wind-shape">
+            <option value="cylinder">Cylinder — like a clarinet</option>
+            <option value="cone">Cone — like a saxophone</option>
+            <option value="bell">Cylinder with a bell — like a clarinet's end</option>
           </select>
         </label>
         <div class="slider" data-param="width_mm" data-min="4" data-max="40" data-step="0.5" data-val="16" data-unit="mm" data-fixed="1"></div>

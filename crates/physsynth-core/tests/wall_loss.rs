@@ -209,7 +209,7 @@ fn predicted(
     let shunt = d + mean * thermal(warped);
     let q = 2.0 * rig.c0 / p.h * (0.5 * kappa * p.h).sin();
     // The kick lands after the node's own solve, so it is worth `node_gain / k` of source.
-    let source = p.walls.as_ref().unwrap().node_gain() / p.k;
+    let source = p.walls.as_ref().unwrap().node_gain(0) / p.k;
     series * source / (series * shunt + zeta * (q * q))
 }
 

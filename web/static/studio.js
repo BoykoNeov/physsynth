@@ -80,6 +80,8 @@ const PRESETS = [
   ]],
   ["Winds", [
     ["Clarinet, low note", "model=reed&domain=radiating&controls=musical&f0=146.83&audio_duration=1"],
+    ["Clarinet with a bell", "model=reed&domain=radiating&controls=musical&shape=bell&f0=146.83&audio_duration=1"],
+    ["Sax-like cone, low note", "model=reed&domain=radiating&controls=musical&shape=cone&width_mm=12&f0=146.83&audio_duration=1"],
     ["Pop of a tube", "model=bore&domain=radiating&controls=musical&f0=146.83"],
   ]],
   ["Drums and metal", [

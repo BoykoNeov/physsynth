@@ -27,7 +27,7 @@ starting with one done deeply, expanding in breadth and depth. Interactive, beau
      dependency list stays **empty** (enforced by `tests/deps.rs`; the portability contract,
      `docs/dev/portability-contract.md`).
    - `crates/physsynth-analysis` — the oracles (spectrum, modal, damping, dispersion, Duffing,
-     rotating wave, Bessel and elliptic functions) and the resolution horizon. Its dependency list
+     rotating wave, the whole sound field in a flare, tone holes, Bessel and elliptic functions) and the resolution horizon. Its dependency list
      is empty too (its own `tests/deps.rs`); it shares core's root finder and sparse LU as
      `#[path]` includes of core's files, not as a dependency, so it cannot intra-doc-link into core.
      A bar needing both crates lives in core's tests, through core's **test-only** dependency on
@@ -115,8 +115,9 @@ starting with one done deeply, expanding in breadth and depth. Interactive, beau
 
 The first milestone — the ideal string *plus the rig that measures its deviation from theory*
 (`HANDOFF.md` §10) — was done long ago, and that pattern is how every model since was added: a
-model ships with its validation harness, not after it. Last finished: real losses in the wind tube,
-walls and open end, on both wind pages (`docs/dev/wind-loss-plan.md`). Direction is the
+model ships with its validation harness, not after it. Last finished: tubes with a
+shape on both wind pages (`docs/dev/cone-bore-plan.md`). In progress: tone holes, done in the core with
+their ruler and bars, not on a page yet (`docs/dev/tone-hole-plan.md` §6 waits on the human). Direction is the
 human's, drawn from `HANDOFF.md` §12 and `docs/dev/scientific-hurdles.md`.
 
 ## Open decisions — all closed (2026-08-10)

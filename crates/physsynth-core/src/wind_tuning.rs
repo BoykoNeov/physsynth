@@ -157,6 +157,12 @@ pub fn bore_t60(l: f64, r_ratio: f64, c0: f64) -> f64 {
 /// cot(N theta) = sin(theta) zeta / (M (d + mean v) mean Y)
 /// ```
 ///
+/// A tapered tube has no such shape in closed form: `march` solves its nodes one after another at a
+/// trial frequency instead, from the closed end to the other, and the start is its lossless partial.
+///
+/// With tone holes the partials are counted as the peaks of [`input_impedance`], which is where a
+/// reed finds them: past the frequency where open holes let the wave by, they are no longer even.
+///
 /// `None` when the left end is not closed, the right end is, the bore carries the flat `sigma`, or
 /// there is no such partial (a tube so narrow that it does not ring).
 pub fn tube_resonance(p: &Params, m: usize) -> Option<(f64, f64)> {
@@ -164,13 +170,17 @@ pub fn tube_resonance(p: &Params, m: usize) -> Option<(f64, f64)> {
         return None;
     }
     let one = cx(1.0, 0.0);
+    let tapered = !p.is_cylinder() || p.tone_holes.is_some();
     let miss = |s: Cx| -> Cx {
+        if tapered {
+            return march(p, s, cx(0.0, 0.0));
+        }
         let zeta = (s * -p.k).exp();
         let d = (one - zeta) * (1.0 / p.k);
         let mean = (one + zeta) * 0.5;
         let warped = d / mean;
         let (v, t) = match &p.walls {
-            Some(w) => w.drag(warped),
+            Some(w) => w.drag(warped, 0),
             None => (cx(0.0, 0.0), cx(0.0, 0.0)),
         };
         let series = d + mean * v;
@@ -198,7 +208,13 @@ pub fn tube_resonance(p: &Params, m: usize) -> Option<(f64, f64)> {
         End::Unflanged => open_end::BRANCHES[0].0 * p.radius,
         _ => 0.0,
     };
-    let start = (2 * m - 1) as f64 * PI * p.c0 / (2.0 * (p.l + outside));
+    let start = if p.tone_holes.is_some() {
+        2.0 * PI * impedance_peak(p, m)?
+    } else if tapered {
+        lossless(p, m)? * p.l / (p.l + outside)
+    } else {
+        (2 * m - 1) as f64 * PI * p.c0 / (2.0 * (p.l + outside))
+    };
     let mut s0 = cx(0.0, start);
     let mut s1 = cx(-0.01 * start, start);
     let mut g0 = miss(s0);
@@ -231,6 +247,125 @@ pub fn tube_resonance(p: &Params, m: usize) -> Option<(f64, f64)> {
     Some((s1.im / (2.0 * PI), t60))
 }
 
+/// How far a bore closed on the left is from ringing freely at the complex frequency `s`: with one
+/// unit of pressure at the closed end and a flow `driven` into it, what is left over at the other.
+///
+/// The scheme's own steps with `p^n = P zeta^-n`, node by node: a segment's flow from the node before
+/// it, the next node's pressure from the segment. `zeta`, `d` and `mean` as in [`tube_resonance`].
+fn march(p: &Params, s: Cx, driven: Cx) -> Cx {
+    let one = cx(1.0, 0.0);
+    let zeta = (s * -p.k).exp();
+    let d = (one - zeta) * (1.0 / p.k);
+    let mean = (one + zeta) * 0.5;
+    let warped = d / mean;
+    let drag = |i: usize| match &p.walls {
+        Some(w) => w.drag(warped, i),
+        None => (cx(0.0, 0.0), cx(0.0, 0.0)),
+    };
+    // What the holes hang on the nodes: on each alone, and between it and the next.
+    let zero = cx(0.0, 0.0);
+    let (mut own, mut shared) = (Vec::new(), Vec::new());
+    if let Some(holes) = &p.tone_holes {
+        (own, shared) = (vec![zero; p.n + 1], vec![zero; p.n + 1]);
+        for (j, (a, b), y) in holes.admittances(warped, p) {
+            let y = y * mean / zeta;
+            own[j] = own[j] + y * (a * a);
+            own[j + 1] = own[j + 1] + y * (b * b);
+            shared[j] = shared[j] + y * (a * b);
+        }
+    }
+    let (mut pressure, mut flow, mut before) = (one, driven, zero);
+    for j in 0..p.n {
+        let (v, t) = drag(j);
+        flow = flow - (d + mean * t) * pressure * p.c[j] / zeta;
+        let push = (d + mean * v) * p.m[j];
+        if let (Some(&y), Some(&next)) = (own.get(j), shared.get(j)) {
+            let last = if j > 0 { shared[j - 1] } else { zero };
+            // The next node pulls on this one, and it is this flow that sets it.
+            flow = flow - (y + next) * pressure - last * before;
+            flow = flow / (one - next * push);
+        }
+        before = pressure;
+        pressure = pressure - push * flow;
+    }
+    let y = match p.bc_right {
+        End::Radiating => cx(1.0 / p.r_bell, 0.0),
+        End::Unflanged => open_end::admittance(warped * (p.radius / p.c0)) * (1.0 / p.z0),
+        _ => return pressure,
+    };
+    // The end node's thermal layer; `drag` has no segment `n` to give.
+    let t = p
+        .walls
+        .as_ref()
+        .map_or(cx(0.0, 0.0), |w| w.node_drag(warped, p.n));
+    flow - ((d + mean * t) * p.c[p.n] + mean * y) * pressure / zeta
+}
+
+/// The impedance (Pa s/m³) a steady flow into the closed left end meets at `f` Hz, for the discrete bore
+/// itself. `None` as for [`tube_resonance`], and at or above half the sample rate.
+pub fn input_impedance(p: &Params, f: f64) -> Option<Cx> {
+    let fits = p.bc_left == End::Closed && p.bc_right != End::Closed && p.sigma == 0.0;
+    if !(fits && f > 0.0 && f < 0.5 * p.fs) {
+        return None;
+    }
+    let s = cx(0.0, 2.0 * PI * f);
+    // What is left over is linear in the flow in, and must be nothing.
+    let still = march(p, s, cx(0.0, 0.0));
+    let driven = march(p, s, cx(1.0, 0.0)) - still;
+    // `march` books a flow at the half step; the pressure it drives is the step's mean.
+    let zeta = (s * -p.k).exp();
+    Some(driven / still * -1.0 * ((cx(1.0, 0.0) + zeta) * 0.5) / zeta)
+}
+
+/// The `m`th peak of the input impedance from below (Hz).
+fn impedance_peak(p: &Params, m: usize) -> Option<f64> {
+    let step = p.c0 / (80.0 * p.l);
+    let size = |f: f64| input_impedance(p, f).map(Cx::abs);
+    let (mut before, mut here, mut found) = (0.0, size(step)?, 0);
+    for i in 2.. {
+        let next = size(i as f64 * step)?;
+        if here > before && here >= next {
+            found += 1;
+            if found == m {
+                // The top of the parabola through the three.
+                let bend = before - 2.0 * here + next;
+                return Some(((i - 1) as f64 + 0.5 * (before - next) / bend) * step);
+            }
+        }
+        (before, here) = (here, next);
+    }
+    None
+}
+
+/// Partial `m` (rad/s) of the same shape without losses and ideally open, found by counting: the
+/// marched pressure has changed sign once for every partial below the trial frequency.
+fn lossless(p: &Params, m: usize) -> Option<f64> {
+    let below = |w: f64| {
+        let q = 2.0 / p.k * (0.5 * w * p.k).sin();
+        let (mut pressure, mut flow, mut changes) = (1.0f64, 0.0, 0);
+        for j in 0..p.n {
+            flow += q * q * p.c[j] * pressure;
+            let next = pressure - p.m[j] * flow;
+            changes += usize::from((next > 0.0) != (pressure > 0.0));
+            pressure = next;
+        }
+        changes
+    };
+    let (mut lo, mut hi) = (0.0, PI / p.k);
+    if below(hi) < m {
+        return None;
+    }
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if below(mid) >= m {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    Some(0.5 * (lo + hi))
+}
+
 /// Why a [`RealTube`] cannot be built or tuned.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RealTubeError {
@@ -261,10 +396,39 @@ impl std::fmt::Display for RealTubeError {
 
 impl std::error::Error for RealTubeError {}
 
+/// How wide a cone is at its open end, for one at the end it is blown from
+/// (`docs/dev/cone-bore-plan.md` §7): of the proportions a clarinet reed was tried on, the one whose
+/// lowest note it holds over the widest range of breath, length and width.
+pub const CONE_RATIO: f64 = 3.5;
+
+/// How wide a bell is at its open end, for the tube it ends (`docs/dev/cone-bore-plan.md` §8): with
+/// [`BELL_SHARE`], of the bells tried the one a 16 mm, 0.6 m tube carries with every partial
+/// probed within 5 cents of the whole sound field's.
+pub const BELL_RATIO: f64 = 3.0;
+/// How much of the tube is its bell.
+pub const BELL_SHARE: f64 = 0.25;
+
+/// The shape of a [`RealTube`]. All scale with the length, so a tube twice as long sounds the same
+/// partials an octave down, but for its losses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// As wide everywhere: odd harmonics only.
+    Cylinder,
+    /// A cone cut short to be blown, [`CONE_RATIO`] times as wide at the open end, behind a
+    /// mouthpiece: a straight stretch a third as long as the missing tip, which so holds the tip's
+    /// air. Without it the partials are 1 : 2.17 : 3.42 and the reed jumps off the first.
+    Cone,
+    /// A cylinder whose last [`BELL_SHARE`] flares as `cosh`, so without a corner, to [`BELL_RATIO`]
+    /// times its width.
+    Bell,
+}
+
 /// The tube of a wind instrument with real losses, but for its length.
 #[derive(Debug, Clone, Copy)]
 pub struct RealTube {
-    /// Bore radius (m).
+    /// Cylinder, cone with its mouthpiece, or cylinder with a bell.
+    pub shape: Shape,
+    /// Bore radius (m), at the closed end if the tube tapers.
     pub radius: f64,
     /// Segments; the sample rate follows from `lambda = 1`.
     pub n: usize,
@@ -279,22 +443,90 @@ pub struct RealTube {
 }
 
 impl RealTube {
+    /// The radius (m) at the open end.
+    pub fn open_radius(&self) -> f64 {
+        match self.shape {
+            Shape::Cylinder => self.radius,
+            Shape::Cone => CONE_RATIO * self.radius,
+            Shape::Bell => BELL_RATIO * self.radius,
+        }
+    }
+
+    /// The bell of a tube of length `l` by itself: its length, and its radius and slope at `x` from where
+    /// it starts. `None` for a shape without one.
+    pub fn bell(&self, l: f64) -> Option<(f64, impl Fn(f64) -> (f64, f64))> {
+        let (length, a) = (BELL_SHARE * l, self.radius);
+        let m = BELL_RATIO.acosh() / length;
+        (self.shape == Shape::Bell).then_some((length, move |x: f64| {
+            (a * (m * x).cosh(), a * m * (m * x).sinh())
+        }))
+    }
+
+    /// How much of the length is mouthpiece: none of a cylinder's.
+    pub fn mouthpiece(&self) -> f64 {
+        match self.shape {
+            Shape::Cylinder | Shape::Bell => 0.0,
+            // The tip is `1 / (CONE_RATIO - 1)` of the cone's length, and a cone holds the air of a
+            // cylinder a third as long.
+            Shape::Cone => {
+                let share = 1.0 / (3.0 * (CONE_RATIO - 1.0));
+                share / (1.0 + share)
+            }
+        }
+    }
+
+    /// The bore before its walls: shut on the left, `lambda = 1`.
+    fn bare(&self, l: f64, end: End) -> Result<Params, RealTubeError> {
+        let (fs, ends) = (self.c0 / (l / self.n as f64), Some((End::Closed, end)));
+        match self.shape {
+            Shape::Cylinder => Params::new(
+                l,
+                fs,
+                self.n,
+                self.radius,
+                ends,
+                0.0,
+                0.0,
+                self.rho0,
+                self.c0,
+            ),
+            Shape::Cone => {
+                let neck = self.mouthpiece();
+                let radii: Vec<f64> = (0..=self.n)
+                    .map(|i| {
+                        let along = (i as f64 / self.n as f64 - neck).max(0.0) / (1.0 - neck);
+                        self.radius * (1.0 + (CONE_RATIO - 1.0) * along)
+                    })
+                    .collect();
+                Params::tapered(l, fs, &radii, ends, 0.0, 0.0, self.rho0, self.c0)
+            }
+            Shape::Bell => {
+                let (length, radius) = self.bell(l).expect("a bell");
+                let radii: Vec<f64> = (0..=self.n)
+                    .map(|i| radius((l * i as f64 / self.n as f64 - (l - length)).max(0.0)).0)
+                    .collect();
+                Params::tapered(l, fs, &radii, ends, 0.0, 0.0, self.rho0, self.c0)
+            }
+        }
+        .map_err(RealTubeError::Tube)
+    }
+
     /// The bore of length `l` (m) at `lambda = 1`: shut on the left, real walls.
     pub fn at(&self, l: f64) -> Result<Params, RealTubeError> {
-        Params::new(
-            l,
-            self.c0 / (l / self.n as f64),
-            self.n,
-            self.radius,
-            Some((End::Closed, self.end)),
-            0.0,
-            0.0,
-            self.rho0,
-            self.c0,
-        )
-        .map_err(RealTubeError::Tube)?
-        .with_walls(self.air)
-        .map_err(RealTubeError::Walls)
+        self.bare(l, self.end)?
+            .with_walls(self.air)
+            .map_err(RealTubeError::Walls)
+    }
+
+    /// Partial `m` (Hz) of the same shape with nothing lost and `p = 0` at its open end. It goes
+    /// exactly as `1 / l`.
+    pub fn ideal_partial(&self, l: f64, m: usize) -> Result<f64, RealTubeError> {
+        match self.shape {
+            Shape::Cylinder => Ok((2 * m - 1) as f64 * self.c0 / (4.0 * l)),
+            Shape::Cone | Shape::Bell => tube_resonance(&self.bare(l, End::Open)?, m)
+                .map(|(f, _)| f)
+                .ok_or(RealTubeError::Overdamped),
+        }
     }
 
     /// The length whose first partial sounds at `f0` (Hz), to rounding.

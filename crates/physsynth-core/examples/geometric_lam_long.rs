@@ -1,5 +1,5 @@
 //! The `lam_long` edges of the geometrically exact string — the measurement behind
-//! `docs/dev/scientific-hurdles.md` §6, which is still open.
+//! `docs/dev/scientific-hurdles.md` §6, which explains them.
 //!
 //! ```text
 //! cargo run --release -p physsynth-core --example geometric_lam_long [-- --full]
@@ -8,8 +8,8 @@
 //! Prints tables; writes nothing. The native successor of `scripts/sweep_geometric_lam_long.py`
 //! (deleted in `docs/dev/python-retirement-plan.md` §22), and deliberately only half of it: that
 //! script ran every cell twice, once with the pre-§1 Jacobian as an A/B control, and the answer —
-//! the fix did not move the edge, 9 cells of 9 — is recorded in §6. What stays useful while §6 is
-//! open is the *shape* of the measurement on the model as it is today.
+//! the fix did not move the edge, 9 cells of 9 — is recorded in §6. What stays useful is the
+//! *shape* of the measurement on the model as it is today.
 //!
 //! **Two columns, not one.** In the failing regime the energy drift is a step function of the
 //! Newton iteration count, so drift alone cannot see where the solve starts to fail. Every row
@@ -19,8 +19,8 @@
 //! - **the convergence edge** — the smallest `lam_long` at which any step stalls;
 //! - **the energy edge** — the smallest `lam_long` whose lossless drift breaks [`DRIFT_GATE`].
 //!
-//! Between them the solve stalls and the energy still conserves, so a flat energy is not a
-//! convergence certificate there. `tests/string_geometric_harness.rs` pins one point of that band.
+//! They used to stand a factor of two apart, the first at about 4, because the solver called steps
+//! solved to rounding unsolved. Since it stopped (2026-12-29) they coincide but for the odd step.
 //!
 //! A non-finite drift counts as past the gate. The Python original compared `drift > gate`, which
 //! is false for NaN, so a run that blew up to NaN before ever exceeding the gate would have been

@@ -134,23 +134,97 @@ impl Branch {
     }
 }
 
+/// One set of branches with what does not relax: the walls of a segment, or of a node.
+#[derive(Debug, Clone)]
+pub(crate) struct Layer {
+    /// Poiseuille's steady drag, `8 beta` (1/s); none on a node.
+    steady: f64,
+    branches: [Branch; BRANCHES],
+    /// Half the summed drag over a step.
+    half: f64,
+}
+
+impl Layer {
+    /// The viscous layer of a tube of radius `a`.
+    pub(crate) fn viscous(air: WallAir, a: f64, rho0: f64, k: f64) -> Layer {
+        let beta = air.mu / (rho0 * a * a);
+        Layer::new(&VISCOUS, beta, 1.0, 8.0 * beta, k)
+    }
+
+    /// The thermal layer of a tube of radius `a`.
+    pub(crate) fn thermal(air: WallAir, a: f64, rho0: f64, k: f64) -> Layer {
+        let beta = air.mu / (rho0 * a * a);
+        Layer::new(&THERMAL, beta / air.prandtl, air.gamma - 1.0, 0.0, k)
+    }
+
+    /// Twice `half` over the step: the drag per unit of the host's mean.
+    pub(crate) fn rate(&self, k: f64) -> f64 {
+        2.0 * self.half / k
+    }
+
+    /// What the memories push back with.
+    pub(crate) fn memory(&self, q: &[f64; BRANCHES]) -> f64 {
+        self.branches
+            .iter()
+            .zip(q)
+            .map(|(b, &q)| b.gain() * q)
+            .sum()
+    }
+
+    /// Advance the memories under the host's mean; the power lost per unit of host.
+    pub(crate) fn advance(&self, q: &mut [f64; BRANCHES], host: f64) -> f64 {
+        self.steady * host * host + relax(&self.branches, q, host)
+    }
+
+    /// Twice the energy the memories hold, per unit of host.
+    pub(crate) fn stored(&self, q: &[f64; BRANCHES]) -> f64 {
+        stored(&self.branches, q)
+    }
+
+    /// The drag at a complex frequency, as the trapezoidal rule at step `k` sees it.
+    pub(crate) fn drag(&self, s: Cx, k: f64) -> Cx {
+        let relaxing = self.branches.iter().fold(cx(0.0, 0.0), |acc, b| {
+            acc + s * b.r / (s + cx(2.0 * b.theta / k, 0.0))
+        });
+        cx(self.steady, 0.0) + relaxing
+    }
+
+    fn new(table: &[(f64, f64); BRANCHES], beta: f64, scale: f64, steady: f64, k: f64) -> Layer {
+        let branches = table.map(|(w, s)| Branch {
+            theta: 0.5 * k * s * beta,
+            r: scale * w * beta,
+            store: scale * w / s,
+        });
+        let total = branches.iter().map(Branch::gain).sum::<f64>();
+        Layer {
+            steady,
+            half: 0.5 * k * (steady + total),
+            branches,
+        }
+    }
+}
+
 /// The walls of one tube at one timestep.
 #[derive(Debug, Clone)]
 pub struct Walls {
     air: WallAir,
     k: f64,
-    /// Poiseuille's steady drag, `8 beta` (1/s).
-    steady: f64,
-    visc: [Branch; BRANCHES],
-    therm: [Branch; BRANCHES],
-    /// Half the summed drag over a step, on a segment and on a node.
-    half_u: f64,
-    half_p: f64,
+    /// One per segment, or a single one for all of a cylinder's.
+    flow: Vec<Layer>,
+    /// One per node, or a single one for all of a cylinder's.
+    heat: Vec<Layer>,
+}
+
+/// The layer at place `i`.
+#[inline]
+fn at(layers: &[Layer], i: usize) -> &Layer {
+    &layers[if layers.len() == 1 { 0 } else { i }]
 }
 
 impl Walls {
-    /// The walls of a tube of radius `a`, holding air of density `rho0`, stepped at `k`.
-    pub(crate) fn new(air: WallAir, a: f64, rho0: f64, k: f64) -> Result<Walls, WallError> {
+    /// The walls of a tube with these radii at its nodes, holding air of density `rho0`, stepped at
+    /// `k`. A segment's radius is the geometric mean of its two nodes', as its area is.
+    pub(crate) fn new(air: WallAir, radii: &[f64], rho0: f64, k: f64) -> Result<Walls, WallError> {
         let positive = |v: f64| v > 0.0 && v.is_finite();
         if !positive(air.mu) || !positive(air.prandtl) {
             return Err(WallError::NonPositive);
@@ -158,27 +232,16 @@ impl Walls {
         if !(air.gamma > 1.0 && air.gamma.is_finite()) {
             return Err(WallError::BadGamma);
         }
-        let beta = air.mu / (rho0 * a * a);
-        let branches = |table: &[(f64, f64); BRANCHES], beta: f64, scale: f64| {
-            table.map(|(w, s)| Branch {
-                theta: 0.5 * k * s * beta,
-                r: scale * w * beta,
-                store: scale * w / s,
-            })
+        let viscous = |a: f64| Layer::viscous(air, a, rho0, k);
+        let thermal = |a: f64| Layer::thermal(air, a, rho0, k);
+        let (flow, heat) = if radii.iter().all(|&r| r == radii[0]) {
+            (vec![viscous(radii[0])], vec![thermal(radii[0])])
+        } else {
+            let segments = radii.windows(2).map(|r| viscous((r[0] * r[1]).sqrt()));
+            let nodes = radii.iter().map(|&r| thermal(r));
+            (segments.collect(), nodes.collect())
         };
-        let visc = branches(&VISCOUS, beta, 1.0);
-        let therm = branches(&THERMAL, beta / air.prandtl, air.gamma - 1.0);
-        let steady = 8.0 * beta;
-        let total = |b: &[Branch]| b.iter().map(Branch::gain).sum::<f64>();
-        Ok(Walls {
-            air,
-            k,
-            steady,
-            half_u: 0.5 * k * (steady + total(&visc)),
-            half_p: 0.5 * k * total(&therm),
-            visc,
-            therm,
-        })
+        Ok(Walls { air, k, flow, heat })
     }
 
     /// The gas these walls were built for.
@@ -186,23 +249,28 @@ impl Walls {
         self.air
     }
 
-    /// What the walls add to a segment's inertia and to a node's compliance, per unit of each, at a
-    /// complex frequency `s` (1/s) as the trapezoidal rule sees it.
-    pub(crate) fn drag(&self, s: Cx) -> (Cx, Cx) {
-        let sum = |b: &[Branch]| {
-            b.iter().fold(cx(0.0, 0.0), |acc, b| {
-                acc + s * b.r / (s + cx(2.0 * b.theta / self.k, 0.0))
-            })
-        };
-        (cx(self.steady, 0.0) + sum(&self.visc), sum(&self.therm))
+    /// What the walls add to segment `j`'s inertia and to node `j`'s compliance, per unit of each, at
+    /// a complex frequency `s` (1/s) as the trapezoidal rule sees it.
+    pub(crate) fn drag(&self, s: Cx, j: usize) -> (Cx, Cx) {
+        (at(&self.flow, j).drag(s, self.k), self.node_drag(s, j))
     }
 
-    /// `1 + B`: how much stiffer the thermal layer makes a node's own update.
+    /// Node `l`'s half of [`Self::drag`], which the last node has and no segment shares.
+    pub(crate) fn node_drag(&self, s: Cx, l: usize) -> Cx {
+        at(&self.heat, l).drag(s, self.k)
+    }
+
+    /// The viscous layer of segment `j`.
+    pub(crate) fn segment(&self, j: usize) -> &Layer {
+        at(&self.flow, j)
+    }
+
+    /// `1 + B`: how much stiffer the thermal layer makes node `l`'s own update.
     ///
     /// A volume flow injected into a node moves its new pressure by `(k / C) / node_gain`, which is
     /// what the bell's drain and the reed's flow both need to know.
-    pub fn node_gain(&self) -> f64 {
-        1.0 + self.half_p
+    pub fn node_gain(&self, l: usize) -> f64 {
+        1.0 + at(&self.heat, l).half
     }
 }
 
@@ -249,9 +317,11 @@ impl WallState {
     /// The memories are *not* advanced here — a reed or a bell may still move a node — but in
     /// [`Self::commit_heat`], from the pressure the step ends with.
     pub(crate) fn pressure(&self, w: &Walls, p: &[f64], p_next: &mut [f64]) {
-        for ((next, &old), heat) in p_next.iter_mut().zip(p).zip(&self.heat) {
-            let memory: f64 = w.therm.iter().zip(heat).map(|(b, &q)| b.gain() * q).sum();
-            *next = (*next - w.half_p * old + w.k * memory) / (1.0 + w.half_p);
+        for (l, ((next, &old), heat)) in p_next.iter_mut().zip(p).zip(&self.heat).enumerate() {
+            let wall = at(&w.heat, l);
+            let pairs = wall.branches.iter().zip(heat);
+            let memory: f64 = pairs.map(|(b, &q)| b.gain() * q).sum();
+            *next = (*next - wall.half * old + w.k * memory) / (1.0 + wall.half);
         }
     }
 
@@ -260,7 +330,7 @@ impl WallState {
         let mut lost = 0.0;
         for (l, heat) in self.heat.iter_mut().enumerate() {
             let mean = 0.5 * (p_next[l] + p[l]);
-            lost += w.k * params.c[l] * relax(&w.therm, heat, mean);
+            lost += w.k * params.c[l] * relax(&at(&w.heat, l).branches, heat, mean);
         }
         self.book(lost);
     }
@@ -276,11 +346,13 @@ impl WallState {
     ) {
         let mut lost = 0.0;
         for (j, flow) in self.flow.iter_mut().enumerate() {
-            let memory: f64 = w.visc.iter().zip(&*flow).map(|(b, &q)| b.gain() * q).sum();
+            let wall = at(&w.flow, j);
+            let pairs = wall.branches.iter().zip(&*flow);
+            let memory: f64 = pairs.map(|(b, &q)| b.gain() * q).sum();
             let push = params.u_pref[j] * (p[j + 1] - p[j]);
-            out[j] = ((1.0 - w.half_u) * u_prev[j] - push + w.k * memory) / (1.0 + w.half_u);
+            out[j] = ((1.0 - wall.half) * u_prev[j] - push + w.k * memory) / (1.0 + wall.half);
             let mean = 0.5 * (out[j] + u_prev[j]);
-            let drag = w.steady * mean * mean + relax(&w.visc, flow, mean);
+            let drag = wall.steady * mean * mean + relax(&wall.branches, flow, mean);
             lost += w.k * params.m[j] * drag;
         }
         self.book(lost);
@@ -293,12 +365,12 @@ impl WallState {
     /// no loss it *is* the cross-time product. See the plan's §2.
     pub(crate) fn energy(&self, w: &Walls, p: &[f64], u: &[f64], params: &Params) -> f64 {
         let mut e = 0.0;
-        for ((&c, &pl), heat) in params.c.iter().zip(p).zip(&self.heat) {
-            e += c * (pl * pl + stored(&w.therm, heat));
+        for (l, ((&c, &pl), heat)) in params.c.iter().zip(p).zip(&self.heat).enumerate() {
+            e += c * (pl * pl + stored(&at(&w.heat, l).branches, heat));
         }
         for (j, flow) in self.flow.iter().enumerate() {
             let free = u[j] + params.u_pref[j] * (p[j + 1] - p[j]);
-            e += params.m[j] * (u[j] * free + stored(&w.visc, flow));
+            e += params.m[j] * (u[j] * free + stored(&at(&w.flow, j).branches, flow));
         }
         0.5 * e
     }

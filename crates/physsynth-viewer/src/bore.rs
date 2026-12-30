@@ -17,7 +17,7 @@ use physsynth_core::eigs::eigsh_shift_invert;
 use physsynth_core::fmt::py_float;
 use physsynth_core::pyfloat::scalar_pow;
 use physsynth_core::sparse::Csr;
-use physsynth_core::wind_tuning::RealTube;
+use physsynth_core::wind_tuning::{RealTube, Shape};
 use serde_json::{json, Value};
 
 use crate::contact::band_spectrum;
@@ -199,7 +199,8 @@ fn musical_length(tube: &RealTube, f0: f64) -> Result<f64, Refusal> {
 /// The musical read-out: the tube the pitch asked for and what its width does to each partial.
 fn tuning_block(f0: f64, l: f64, tube: &RealTube) -> Result<Value, Refusal> {
     let partials = wind::partials_json(tube, l, 5)?;
-    let ideal = C0_AIR / (4.0 * f0);
+    // The ideal partial goes as 1 / L.
+    let ideal = wind::ideal_partial(tube, 1.0, 1)? / f0;
     let cause = if tube.end == End::Open {
         "the walls drag on the air"
     } else {
@@ -363,8 +364,14 @@ fn reflection_block(info: &Info) -> Result<Value, Refusal> {
 /// resonance condition gives: a windowed amplitude early in the run and one later.
 fn ring_block(tube: &RealTube, l: f64, fs: f64, pickup: &[f64]) -> Result<Value, Refusal> {
     let first = wind::partial(tube, l, 1)?.map_or(C0_AIR / (4.0 * l), |(f, _)| f);
-    // Three periods of the first partial: the window's skirts then end short of the next one.
-    let width = ((3.0 * fs / first) as usize).max(8);
+    // The window's skirts must end short of the next partial: three periods of the first on a
+    // cylinder, whose partials stand two of it apart, and six on a cone, where they stand one apart.
+    // A bell's stand 1.6 apart at the closest, and three still reads them to 0.3%.
+    let periods = match tube.shape {
+        Shape::Cylinder | Shape::Bell => 3.0,
+        Shape::Cone => 6.0,
+    };
+    let width = ((periods * fs / first) as usize).max(8);
     let amplitude = |from: usize, f: f64| {
         let w = 2.0 * std::f64::consts::PI / fs;
         let (mut re, mut im) = (0.0, 0.0);
@@ -396,7 +403,7 @@ fn ring_block(tube: &RealTube, l: f64, fs: f64, pickup: &[f64]) -> Result<Value,
             "f": num(f),
             "t60": num(t60),
             "measured_t60": measured,
-            "cents": num(modal::cents(f, (2 * m - 1) as f64 * C0_AIR / (4.0 * l))),
+            "cents": num(modal::cents(f, wind::ideal_partial(tube, l, m)?)),
         }));
     }
     Ok(json!({"width_mm": num(2e3 * tube.radius), "partials": rows}))
@@ -448,12 +455,17 @@ fn dispersion_block(l: f64) -> Result<Value, Refusal> {
 /// `_bore_signature_block`: odd harmonics only, and the partials against BOTH oracles.
 fn signature_block(pickup: &[f64], fs: f64, info: &Info) -> Result<Value, Refusal> {
     let n_partials = 5;
-    let cont: Vec<f64> =
-        modal::bore_resonance_frequencies(C0_AIR, info.l, n_partials, "closed-open")
-            .expect("a known boundary")
-            .into_iter()
-            .filter(|&f| f < 0.45 * fs)
-            .collect();
+    let shaped = info.real.filter(|t| t.shape != Shape::Cylinder);
+    let cont: Vec<f64> = match &shaped {
+        Some(tube) => (1..=n_partials)
+            .map(|m| wind::ideal_partial(tube, info.l, m))
+            .collect::<Result<_, _>>()?,
+        None => modal::bore_resonance_frequencies(C0_AIR, info.l, n_partials, "closed-open")
+            .expect("a known boundary"),
+    }
+    .into_iter()
+    .filter(|&f| f < 0.45 * fs)
+    .collect();
     let ideal = make_bore(info.l, fs, info.n, End::Open, 0.0)?;
     let mut eig = match &info.real {
         // The scheme's own partials with its losses, which pull each one flat by its own amount.
@@ -499,10 +511,12 @@ fn signature_block(pickup: &[f64], fs: f64, info: &Info) -> Result<Value, Refusa
         "kind": "bore",
         "f1": num(round_nd(f1, 3)),
         "applies": info.resonant,
-        "odd_even": {
+        // A cone sounds the even harmonics too, so the odd ones have nothing to dominate, and a bell's
+        // high partials are no harmonics at all.
+        "odd_even": if shaped.is_some() { Value::Null } else { json!({
             "ratio": num(ratio), "gate": num(BORE_ODD_EVEN_GATE),
             "pass": ratio > BORE_ODD_EVEN_GATE,
-        },
+        }) },
         "partials": {
             "continuum": finite_list(&cont, Some(4)),
             "eigen": finite_list(&eig, Some(4)),
@@ -717,6 +731,11 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
         out["meta"]["f1"] = num(round_nd(own, 3));
         let last = e_wall[e_wall.len() - 1];
         out["meta"]["wall_frac"] = num(round_nd(last / e0, 6));
+        if let Some(shape) = wind::shape_json(tube, l)? {
+            out["meta"]["shape"] = shape;
+            // The curve is the cylinder's operator.
+            out["meta"]["dispersion"] = Value::Null;
+        }
         if let Some(f0) = info.musical {
             out["tuning"] = tuning_block(f0, l, tube)?;
         }

@@ -111,12 +111,11 @@ fn a_softening_string_conserves_stays_positive_and_cannot_go_slack() {
 }
 
 #[test]
-fn a_flat_energy_is_not_a_convergence_certificate_in_the_under_resolved_band() {
-    // Carried from
-    // `test_a_flat_energy_is_not_a_convergence_certificate_in_the_under_resolved_band`. Two
-    // `lam_long` edges a factor of two apart: the convergence edge (~4) and the energy edge (5-10).
-    // Between them the solve stalls and the energy still conserves, so anything asserting
-    // convergence must read `n_not_converged`, not the energy.
+fn between_the_bar_and_the_blow_up_every_step_is_solved() {
+    // Was `a_flat_energy_is_not_a_convergence_certificate_in_the_under_resolved_band`: from about 4
+    // steps missed the solver's bar while the energy held. They were solved to rounding and the bar
+    // was out of reach, so the solver now stops there and calls them solved (2026-12-29,
+    // `docs/dev/scientific-hurdles.md` §6).
     let trajectory = |lam_long: f64| {
         let mut s = Geo {
             lam_long: Some(lam_long),
@@ -127,25 +126,26 @@ fn a_flat_energy_is_not_a_convergence_certificate_in_the_under_resolved_band() {
         start_u(&mut s, &u0);
         let e0 = s.energy();
         let steps = (0.004 * s.p.fs).round() as usize;
-        step_n(&mut s, steps);
-        (rel_drift(s.energy(), e0), s.n_not_converged)
+        let at_rounding = (0..steps)
+            .filter(|_| s.step().unwrap().unwrap().at_rounding)
+            .count();
+        (rel_drift(s.energy(), e0), s.n_not_converged, at_rounding)
     };
-    let (drift_ok, stalled_ok) = trajectory(2.0);
+    let (drift_ok, stalled_ok, rounding_ok) = trajectory(2.0);
     println!("lam_long 2: drift {drift_ok:.3e}, {stalled_ok} stalled");
-    assert_eq!(stalled_ok, 0, "lam_long = 2 should converge on every step");
+    assert_eq!(
+        (stalled_ok, rounding_ok),
+        (0, 0),
+        "lam_long = 2 meets the bar itself"
+    );
     assert!(drift_ok < DRIFT_GATE);
 
-    let (drift_band, stalled_band) = trajectory(6.0);
-    println!("lam_long 6: drift {drift_band:.3e}, {stalled_band} stalled");
-    assert!(
-        stalled_band > 0,
-        "lam_long = 6 sits above the convergence edge — if nothing stalls the edge has moved; \
-         re-run `cargo run --release -p physsynth-core --example geometric_lam_long`"
+    let (drift_band, stalled_band, rounding_band) = trajectory(6.0);
+    println!(
+        "lam_long 6: drift {drift_band:.3e}, {stalled_band} stalled, {rounding_band} at rounding"
     );
-    assert!(
-        drift_band < DRIFT_GATE,
-        "the energy gate passes while {stalled_band} steps stalled"
-    );
+    assert!(rounding_band > 0 && stalled_band == 0);
+    assert!(drift_band < DRIFT_GATE);
 }
 
 // == the limits

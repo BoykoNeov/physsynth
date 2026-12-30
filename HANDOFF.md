@@ -581,8 +581,14 @@ threads from here as the project matures; each bullet is a seed, not a spec.
   #5of was in.
 - **Tube acoustics:** thermoviscous wall losses and the radiation of a plain open end are **done**
   (2026-12-29, `docs/dev/wind-loss-plan.md`): both as passive branches with exact books, against
-  Kirchhoff's and Levine & Schwinger's exact theory, and on both wind pages. Not modelled: a flanged or
-  flared bell, tone holes, and the higher modes of a wide tube.
+  Kirchhoff's and Levine & Schwinger's exact theory, and on both wind pages. **Cones and flares are done
+  in the core** (2026-12-29, `docs/dev/cone-bore-plan.md`): any shape, stable to `λ = 1`, a cone's
+  interior exact there. Both wind pages offer a cone with its mouthpiece and a cylinder with a bell; the bell's page says up to
+  what frequency one pressure per cross-section holds, against the whole sound field
+  (`physsynth_analysis::flare`). Not modelled: a flanged or flared mouth's radiation, and the
+  higher modes of a wide tube. **Tone holes are done in the core** (2026-12-29, `docs/dev/tone-hole-plan.md`): open or
+  under a finger, passive at `λ = 1`, first notes within 0.3 cents of transfer-matrix theory. No page has them
+  yet, a fingering lasts a whole run, and holes do not hear each other through the air outside.
 
 ### C. Numerical-methods frontier
 

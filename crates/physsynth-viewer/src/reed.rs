@@ -21,6 +21,7 @@ use physsynth_core::pyfloat::scalar_pow;
 use physsynth_core::reed::{self as reed, ReedBore};
 use physsynth_core::wind_tuning::{
     read_played_note, tune_reed_length, Heard, RealTube, ReedSearch, ReedTuning, ReedTuningError,
+    Shape,
 };
 use serde_json::{json, Map, Value};
 
@@ -211,6 +212,21 @@ fn mouthpiece_run(
     Ok((sig, fs, rb.params().p_closing))
 }
 
+/// How many times higher than a cylinder's `c0 / 4L` the tube's ideal note is, whatever its length:
+/// 1 for a cylinder.
+fn note_scale(far_end: &FarEnd) -> Result<f64, Refusal> {
+    match far_end {
+        FarEnd::Real(tube) if tube.shape != Shape::Cylinder => {
+            Ok(wind::ideal_partial(tube, 1.0, 1)? * 4.0 / C0_AIR)
+        }
+        _ => Ok(1.0),
+    }
+}
+
+/// Past this many cents above its tube's own note the reed plays the tube's second partial or a
+/// higher one, not its first. A cone's second sits just over an octave up.
+const REGISTER_CENTS: f64 = 600.0;
+
 /// The musical controls (wind mapping plan §3, §6): the tube length at which the reed PLAYS `f0`,
 /// searched on runs of the render's own rig and length.
 /// Every way the search can fail is refused in the terms of what to change.
@@ -222,21 +238,27 @@ fn musical_tube(
     audio_dur: f64,
 ) -> Result<Musical, Refusal> {
     let f0 = fnum(p, "f0", REED_F0_DEFAULT)?;
-    // fs = c0 N / L, and the reed plays flat of its tube's c0 / 4L: a pitch whose own tube is
+    let scale = note_scale(&far_end)?;
+    // fs = c0 N / L, and the reed plays flat of its tube's own note: a pitch whose own tube is
     // already over the budget cannot fit.
-    if f0 > 0.0 && 4.0 * n as f64 * f0 * audio_dur > REED_WORK_MAX as f64 {
+    if f0 > 0.0 && 4.0 * n as f64 * f0 * audio_dur > scale * REED_WORK_MAX as f64 {
         return Err(Refusal::Param(format!(
             "a {} Hz note at N = {n} over {} s needs more than {REED_WORK_MAX} steps (fs = c0 N / \
-             L, and the reed's tube is shorter than c0 / 4f0). At this N and duration the tube's \
+             L, and the reed's tube is shorter than {}). At this N and duration the tube's \
              own note must stay below {:.1} Hz, and the reed plays flat of it, so the highest \
              pitch is lower still; lower N or shorten the audio.",
             pf(f0),
             pf(audio_dur),
-            REED_WORK_MAX as f64 / (4.0 * n as f64 * audio_dur)
+            if scale == 1.0 {
+                "c0 / 4f0".to_owned()
+            } else {
+                format!("{:.3} m", scale * C0_AIR / (4.0 * f0))
+            },
+            scale * REED_WORK_MAX as f64 / (4.0 * n as f64 * audio_dur)
         )));
     }
     let failed = std::cell::RefCell::new(None);
-    let found = tune_reed_length(f0, C0_AIR, &ReedSearch::default(), |l| {
+    let found = tune_reed_length(f0, scale * C0_AIR, &ReedSearch::default(), |l| {
         // The render's own spelling of fs and of its step count.
         let steps = round_int(audio_dur * (C0_AIR / (REED_LAMBDA * (l / n as f64)))).max(1);
         if steps > REED_WORK_MAX {
@@ -254,7 +276,7 @@ fn musical_tube(
                 pc,
                 REED_SETTLE_FRAC,
                 REED_SPEAK_GATE,
-                C0_AIR / (4.0 * l),
+                scale * C0_AIR / (4.0 * l),
             )),
             Err(r) => {
                 *failed.borrow_mut() = Some(r);
@@ -267,13 +289,13 @@ fn musical_tube(
             .borrow_mut()
             .take()
             .unwrap_or_else(|| Refusal::Internal("the reed's run failed".into())),
-        e => Refusal::Param(reed_refusal(&e, f0, n, audio_dur)),
+        e => Refusal::Param(reed_refusal(&e, f0, n, audio_dur, scale)),
     })?;
     Ok(Musical { f0, tuning })
 }
 
 /// A failed search, in the terms of what to change (wind mapping plan §6).
-fn reed_refusal(e: &ReedTuningError, f0: f64, n: usize, audio_dur: f64) -> String {
+fn reed_refusal(e: &ReedTuningError, f0: f64, n: usize, audio_dur: f64, scale: f64) -> String {
     let at = |l: f64| format!("on the {l:.3} m tube");
     match *e {
         ReedTuningError::NonPositive(name) => format!("{name} must be positive and finite."),
@@ -292,7 +314,7 @@ fn reed_refusal(e: &ReedTuningError, f0: f64, n: usize, audio_dur: f64) -> Strin
             // tube's own note is above f0 (the reed pulls flat), so 20 / f0 is enough for every
             // tube the search tries after its first, and it is rounded UP: a named length must
             // play.
-            (20.0 / f0.min(C0_AIR / (4.0 * l)) * 1.005 * 100.0).ceil() / 100.0
+            (20.0 / f0.min(scale * C0_AIR / (4.0 * l)) * 1.005 * 100.0).ceil() / 100.0
         ),
         ReedTuningError::Aperiodic { l } => format!(
             "the reed sounds {} but nothing it sounds repeats: there is no note to tune. Move \
@@ -311,6 +333,10 @@ fn reed_refusal(e: &ReedTuningError, f0: f64, n: usize, audio_dur: f64) -> Strin
                      — raise N or blow harder",
                     0.5 * fs
                 )
+            } else if scale != 1.0
+                && (REGISTER_CENTS..1500.0).contains(&(1200.0 * (played / tube_note).log2()))
+            {
+                "its second register, as a cone does blown hard — blow more gently".to_owned()
             } else {
                 "a squeak — blow more gently or soften the reed (lower f_reed)".to_owned()
             };
@@ -644,7 +670,7 @@ fn sweep_block(info: &Info) -> Result<Value, Refusal> {
         }
     }
 
-    let f1 = C0_AIR / (4.0 * info.l);
+    let f1 = note_scale(&info.far_end)? * C0_AIR / (4.0 * info.l);
     let mut pitches = Vec::with_capacity(2);
     for fr in REED_PITCH_FREEDS {
         let mut r = fresh(0.51, fr)?;
@@ -847,7 +873,7 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
 
     let (mut rb, info) = build(p, audio_dur)?;
     let (fs, l) = (info.fs, info.l);
-    let f1 = C0_AIR / (4.0 * l);
+    let f1 = note_scale(&info.far_end)? * C0_AIR / (4.0 * l);
     let n_steps = round_int(audio_dur * fs).max(1);
     if n_steps > REED_WORK_MAX {
         return Err(Refusal::Param(format!(
@@ -877,8 +903,24 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     // The odd-harmonic and beating windows sit on the note PLAYED where it can be far from the
     // tube's c0 / 4L: the reed (musical mode) and the real losses each pull it out of a window a
     // few bins wide (mapping plan §6). A flat tube in the physics controls keeps the nominal one.
+    // A cone's reed may be an octave up, on the second partial: on a shaped tube it is read by ear, not
+    // looked for beside the first.
+    let shaped = info.real().filter(|t| t.shape != Shape::Cylinder);
     let anchor = match (&info.musical, info.real()) {
         (Some(m), _) => m.tuning.played,
+        (None, Some(_)) if shaped.is_some() => {
+            match read_played_note(
+                &r.pickup[1..],
+                fs,
+                info.p_closing,
+                REED_SETTLE_FRAC,
+                REED_SPEAK_GATE,
+                f1,
+            ) {
+                Heard::Note { f, .. } => f,
+                _ => f1,
+            }
+        }
         (None, Some(tube)) => {
             let own = wind::partial(tube, l, 1)?.map_or(f1, |(f, _)| f);
             let tail = &r.pickup[tail0..];
@@ -932,7 +974,7 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
             info.p_closing,
             REED_SETTLE_FRAC,
             REED_SPEAK_GATE,
-            C0_AIR / (4.0 * l),
+            f1,
         );
         t["render_played"] = match heard {
             Heard::Note { f, .. } => num(f),
@@ -1018,6 +1060,10 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
         out["meta"]["budget"]["wall_frac"] = num(round_nd(last(&r.walls) / breath, 4));
         out["meta"]["width_mm"] = num(2e3 * tube.radius);
         out["meta"]["ring"] = json!({"partials": wind::partials_json(tube, l, 5)?});
+        if let Some(mut shape) = wind::shape_json(tube, l)? {
+            shape["jumped"] = json!(spoke && 1200.0 * (anchor / f1).log2() > REGISTER_CENTS);
+            out["meta"]["shape"] = shape;
+        }
     }
     if let Some(t) = tuning {
         out["tuning"] = t?;

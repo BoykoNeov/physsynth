@@ -53,14 +53,24 @@ pub struct Air {
     pub gamma: f64,
 }
 
-/// The propagation constant `Gamma` (1/m) at a possibly complex `omega` (rad/s), tube radius `a`.
-///
-/// `Re` is the attenuation in nepers per metre, `Im` the wavenumber.
-pub fn propagation(omega: Cx, a: f64, air: &Air) -> Cx {
+/// What the walls multiply `Z` and `Y` by, against a tube without them. Both are 1 in a
+/// gas with no viscosity, which has no layer.
+pub fn wall_factors(omega: Cx, a: f64, air: &Air) -> (Cx, Cx) {
+    if air.mu == 0.0 {
+        return (ONE, ONE);
+    }
     let xv = omega * (a * a * air.rho0 / air.mu);
     let xt = xv * air.prandtl;
     let series = ONE / (ONE - boundary_layer(xv));
     let shunt = ONE + boundary_layer(xt) * (air.gamma - 1.0);
+    (series, shunt)
+}
+
+/// The propagation constant `Gamma` (1/m) at a possibly complex `omega` (rad/s), tube radius `a`.
+///
+/// `Re` is the attenuation in nepers per metre, `Im` the wavenumber.
+pub fn propagation(omega: Cx, a: f64, air: &Air) -> Cx {
+    let (series, shunt) = wall_factors(omega, a, air);
     // jw/c sqrt(series shunt): the root is taken of a number near 1, so its branch is safe.
     let r = (series * shunt).sqrt();
     cx(-omega.im, omega.re) * r * (1.0 / air.c0)

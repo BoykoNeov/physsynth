@@ -116,7 +116,8 @@
 //!
 //! **Webster from day one.** `S(x)` is carried as node/segment arrays throughout, so a cylinder
 //! (constant `S`) is just the constant case; a cone or flare (a bell, a saxophone) is a *different
-//! area profile*, not a different solver.
+//! area profile*, not a different solver: [`Params::tapered`], which also says which areas make it
+//! exact on a cone and stable on any shape (`docs/dev/cone-bore-plan.md`).
 //!
 //! Headless: no dependencies (the modal-oracle operator, [`Params::pressure_operator`], is a
 //! [`crate::sparse::Csr`]; in the Python it was SciPy sparse).
@@ -155,6 +156,7 @@
 use crate::open_end::{EndState, OpenEnd};
 use crate::pyfloat::scalar_pow;
 use crate::sparse::Csr;
+use crate::tone_hole::{HoleError, HoleState, Holes, ToneHole};
 use crate::wall_loss::{WallAir, WallError, WallState, Walls};
 
 /// A per-end termination.
@@ -217,6 +219,8 @@ pub enum ParamError {
     RadiatingNeedsResistance,
     /// `lambda = c0 k / h > 1`. Carries the offending `lambda`.
     CflViolated(f64),
+    /// A profile's radius was not positive and finite. Carries its node.
+    BadProfile(usize),
 }
 
 impl std::fmt::Display for ParamError {
@@ -246,6 +250,12 @@ impl std::fmt::Display for ParamError {
                 "CFL violated: lambda = c0*k/h = {lam:.6} > 1. \
                  Reduce fs, refine the grid (increase N), or shorten the tube."
             ),
+            ParamError::BadProfile(i) => {
+                write!(
+                    f,
+                    "the bore's radius at node {i} must be positive and finite."
+                )
+            }
         }
     }
 }
@@ -264,9 +274,11 @@ pub struct Params {
     pub fs: f64,
     /// Number of segments; `N + 1` pressure nodes and `N` velocity half-nodes.
     pub n: usize,
-    /// Bore radius (m) for a cylinder; the cross-section is `S = pi radius^2`. Constant here (the
-    /// cylinder case); a cone/flare is the same solver with a non-constant area profile.
+    /// Bore radius (m) for a cylinder; the cross-section is `S = pi radius^2`. On a tapered tube,
+    /// the right end's.
     pub radius: f64,
+    /// Radius (m) at each pressure node; length `N + 1`.
+    pub r_node: Vec<f64>,
     /// Left-end termination. The default pair `(Closed, Open)` is the ideal (lossless) clarinet.
     pub bc_left: End,
     /// Right-end termination.
@@ -294,7 +306,8 @@ pub struct Params {
     pub s_node: Vec<f64>,
     /// Cross-section at the velocity half-nodes; length `N`.
     pub s_seg: Vec<f64>,
-    /// Trapezoidal node weight: `h` interior, `h/2` at each end. Length `N + 1`.
+    /// Node weight, `C_l rho0 c0^2 / S_l`: trapezoidal (`h` interior, `h/2` at each end) for a
+    /// cylinder, and off it by the shape's curvature on a tapered tube. Length `N + 1`.
     pub w: Vec<f64>,
     /// Diagonal node compliance `C_l = w_l S_l / (rho0 c0^2)`; length `N + 1`.
     pub c: Vec<f64>,
@@ -305,16 +318,18 @@ pub struct Params {
     /// Momentum update prefactor `k / M_j`; length `N`.
     pub u_pref: Vec<f64>,
     /// `C[0] / k` — the left node's compliance rate, the `a` of the rank-1 radiating solve. Real
-    /// walls multiply both by [`Walls::node_gain`], which is all the bell needs to know of them.
+    /// walls multiply each by its own [`Walls::node_gain`], which is all the bell needs of them.
     pub a_left: f64,
     /// `C[N] / k` — the right node's compliance rate.
     pub a_right: f64,
-    /// Characteristic acoustic impedance `rho0 c0 / S`.
+    /// Characteristic acoustic impedance `rho0 c0 / S`, at the right end if the tube tapers.
     pub z0: f64,
     /// Viscous and thermal wall losses, if asked for ([`Self::with_walls`]).
     pub walls: Option<Walls>,
-    /// The circuit at any [`End::Unflanged`] end; `Some` exactly when there is one.
-    pub open_end: Option<OpenEnd>,
+    /// The circuit at each [`End::Unflanged`] end, left then right.
+    pub open_end: [Option<OpenEnd>; 2],
+    /// Holes in its side, if any ([`Self::with_tone_holes`]).
+    pub tone_holes: Option<Holes>,
 }
 
 impl Params {
@@ -405,14 +420,15 @@ impl Params {
         // `self.rho0 * self.c0 / area`, left to right.
         let z0 = (rho0 * c0) / area;
 
-        let unflanged = bc_left == End::Unflanged || bc_right == End::Unflanged;
-        let open_end = unflanged.then(|| OpenEnd::new(radius, c0, z0, k));
+        let open_end = [bc_left, bc_right]
+            .map(|e| (e == End::Unflanged).then(|| OpenEnd::new(radius, c0, z0, k)));
 
         Ok(Params {
             l,
             fs,
             n,
             radius,
+            r_node: vec![radius; n + 1],
             bc_left,
             bc_right,
             sigma,
@@ -434,7 +450,87 @@ impl Params {
             z0,
             walls: None,
             open_end,
+            tone_holes: None,
         })
+    }
+
+    /// A tube of any shape: `radii` are its radii at the `N + 1` pressure nodes, evenly spaced over
+    /// `l`. Everything else is as in [`Self::new`], and equal radii give its cylinder bit for bit.
+    ///
+    /// Only the areas are new, and they are chosen, not free:
+    ///
+    /// ```text
+    /// S_{l+1/2} = pi r_l r_{l+1},        C_l rho0 c0^2 = (h/4)(S_{l-1/2} + 2 S_l + S_{l+1/2})
+    /// ```
+    ///
+    /// with an end node keeping only its own half. With `psi = r p`, an interior node then steps as
+    ///
+    /// ```text
+    /// (r_- + 2r + r_+)/4 d_tt psi = (c0/h)^2 (r (psi_+ + psi_-) - (r_+ + r_-) psi)
+    /// ```
+    ///
+    /// and two things follow.
+    ///
+    /// * **A cone's interior is exact at `lambda = 1`.** Its radii are linear, so this is d'Alembert's
+    ///   leapfrog for `psi`, which carries a wave with no error. What error there is comes from a closed
+    ///   end's half cell, and is second order.
+    /// * **Every shape is stable up to `lambda = 1`.** Gershgorin's bound, weighted by `1/r`, is `4/h^2`
+    ///   at every node whatever the radii. The obvious choices (midpoint areas, `C = h S`) lose
+    ///   stability just below 1, a cone near its point by up to 5% at `N = 32`.
+    ///
+    /// One pressure per cross-section: a wide or fast flare is beyond this theory, not refused by it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tapered(
+        l: f64,
+        fs: f64,
+        radii: &[f64],
+        boundary: Option<(End, End)>,
+        sigma: f64,
+        r_bell: f64,
+        rho0: f64,
+        c0: f64,
+    ) -> Result<Params, ParamError> {
+        if let Some(i) = radii.iter().position(|r| !(*r > 0.0 && r.is_finite())) {
+            return Err(ParamError::BadProfile(i));
+        }
+        let (Some(&first), Some(&last)) = (radii.first(), radii.last()) else {
+            return Err(ParamError::TooFewSegments);
+        };
+        let n = radii.len() - 1;
+        let mut p = Params::new(l, fs, n, last, boundary, sigma, r_bell, rho0, c0)?;
+
+        let pi = std::f64::consts::PI;
+        p.s_node = radii.iter().map(|r| (pi * r) * r).collect();
+        p.s_seg = radii.windows(2).map(|r| (pi * r[0]) * r[1]).collect();
+        // Each half of a cell is weighed on its own, so equal areas add without rounding.
+        let half = |l: usize, j: usize| p.s_node[l] + p.s_seg[j];
+        p.w = (0..=n)
+            .map(|l| {
+                let left = if l > 0 { half(l, l - 1) } else { 0.0 };
+                let right = if l < n { half(l, l) } else { 0.0 };
+                (0.25 * p.h) * ((left + right) / p.s_node[l])
+            })
+            .collect();
+        let denom = rho0 * scalar_pow(c0, 2.0);
+        p.c = (p.w.iter().zip(&p.s_node))
+            .map(|(w, s)| (w * s) / denom)
+            .collect();
+        p.m = p.s_seg.iter().map(|s| (p.h * rho0) / s).collect();
+        p.p_pref = p.c.iter().map(|c| p.k / c).collect();
+        p.u_pref = p.m.iter().map(|m| p.k / m).collect();
+        p.a_left = p.c[0] / p.k;
+        p.a_right = p.c[n] / p.k;
+        if p.open_end[0].is_some() {
+            let z0 = (rho0 * c0) / p.s_node[0];
+            p.open_end[0] = Some(OpenEnd::new(first, c0, z0, p.k));
+        }
+        p.r_node = radii.to_vec();
+        Ok(p)
+    }
+
+    /// Whether the tube is as wide everywhere.
+    pub fn is_cylinder(&self) -> bool {
+        self.r_node.iter().all(|&r| r == self.r_node[0])
     }
 
     /// The same tube with real walls: viscous and thermal losses growing as `sqrt(omega)`
@@ -443,10 +539,25 @@ impl Params {
         if self.sigma != 0.0 {
             return Err(WallError::SigmaToo);
         }
-        let walls = Walls::new(air, self.radius, self.rho0, self.k)?;
-        self.a_left = (self.c[0] / self.k) * walls.node_gain();
-        self.a_right = (self.c[self.n] / self.k) * walls.node_gain();
+        let walls = Walls::new(air, &self.r_node, self.rho0, self.k)?;
+        self.a_left = (self.c[0] / self.k) * walls.node_gain(0);
+        self.a_right = (self.c[self.n] / self.k) * walls.node_gain(self.n);
         self.walls = Some(walls);
+        // Holes already there were built without walls, and fit still.
+        if let Some(Ok(holes)) = self
+            .tone_holes
+            .as_ref()
+            .map(|h| Holes::new(&self, h.list()))
+        {
+            self.tone_holes = holes;
+        }
+        Ok(self)
+    }
+
+    /// The same tube with holes in its side, in order from the left ([`crate::tone_hole`]). They replace
+    /// any it had; an empty list leaves none.
+    pub fn with_tone_holes(mut self, holes: &[ToneHole]) -> Result<Params, HoleError> {
+        self.tone_holes = Holes::new(&self, holes)?;
         Ok(self)
     }
 
@@ -473,11 +584,6 @@ impl Params {
     /// Whether the right end is a radiating bell.
     pub fn rad_right(&self) -> bool {
         self.bc_right == End::Radiating
-    }
-
-    /// Whether each end, left then right, is a real open pipe.
-    fn unflanged(&self) -> [bool; 2] {
-        [self.bc_left, self.bc_right].map(|e| e == End::Unflanged)
     }
 
     /// Pressure-node positions — `np.linspace(0.0, L, N + 1)`, reproduced exactly.
@@ -741,6 +847,8 @@ pub struct Bore {
     walls: Option<WallState>,
     /// The air outside each [`End::Unflanged`] end, left then right.
     outside: [EndState; 2],
+    /// The air in and around the tone holes; `Some` exactly when [`Params::tone_holes`] is.
+    holes: Option<HoleState>,
 }
 
 impl Bore {
@@ -749,6 +857,7 @@ impl Bore {
         let nodes = p.nodes();
         let n_seg = p.n;
         let walls = p.walls.as_ref().map(|_| WallState::at_rest(&p));
+        let holes = p.tone_holes.as_ref().map(HoleState::at_rest);
         Bore {
             p,
             pressure: vec![0.0; nodes],
@@ -761,6 +870,7 @@ impl Bore {
             scratch: vec![0.0; nodes],
             walls,
             outside: Default::default(),
+            holes,
         }
     }
 
@@ -827,6 +937,7 @@ impl Bore {
         }
         self.u = u_next;
         self.outside = Default::default();
+        self.holes = self.p.tone_holes.as_ref().map(HoleState::at_rest);
         self.radiated_energy = 0.0;
         self.u_out = 0.0;
         self.u_out_prev = 0.0;
@@ -860,7 +971,18 @@ impl Bore {
             &mut self.radiated_energy,
             &self.p,
         );
-        if let Some(u_out) = self.drain_open_ends(&mut p_next, bell) {
+        let sides = match (&self.p.tone_holes, &mut self.holes) {
+            (Some(h), Some(s)) => {
+                Some(s.step(h, &self.pressure, &mut p_next, &mut self.radiated_energy))
+            }
+            _ => None,
+        };
+        let ends = self.drain_open_ends(&mut p_next, bell);
+        let u_out = match (ends, sides) {
+            (Some(e), Some(s)) => Some(e + s),
+            (e, s) => e.or(s),
+        };
+        if let Some(u_out) = u_out {
             self.u_out_prev = self.u_out;
             self.u_out = u_out;
         }
@@ -881,16 +1003,16 @@ impl Bore {
 
     /// Solve every real open end's node, and add its flow to the `bell`'s.
     fn drain_open_ends(&mut self, p_next: &mut [f64], bell: Option<f64>) -> Option<f64> {
-        let Some(end) = &self.p.open_end else {
+        if self.p.open_end.iter().all(Option::is_none) {
             return bell;
-        };
+        }
         let mut total = bell.unwrap_or(0.0);
         let nodes = [(0, self.p.a_left), (self.p.n, self.p.a_right)];
-        for ((i, a), (here, state)) in nodes
+        for ((i, a), (end, state)) in nodes
             .into_iter()
-            .zip(self.p.unflanged().into_iter().zip(&mut self.outside))
+            .zip(self.p.open_end.iter().zip(&mut self.outside))
         {
-            if here {
+            if let Some(end) = end {
                 let (p, u) = state.drain(
                     end,
                     p_next[i],
@@ -913,9 +1035,12 @@ impl Bore {
             (Some(w), Some(s)) => s.energy(w, &self.pressure, &self.u, &self.p),
             _ => acoustic_energy(&self.pressure, &self.u, &self.u_prev, &self.p),
         };
-        match &self.p.open_end {
-            Some(end) => inside + self.outside.iter().map(|s| s.energy(end)).sum::<f64>(),
-            None => inside,
+        let held = |(end, state): (&Option<OpenEnd>, &EndState)| Some(state.energy(end.as_ref()?));
+        let ends = self.p.open_end.iter().zip(&self.outside);
+        let outside = inside + ends.filter_map(held).sum::<f64>();
+        match (&self.p.tone_holes, &self.holes) {
+            (Some(h), Some(s)) => outside + s.energy(h),
+            _ => outside,
         }
     }
 
@@ -932,7 +1057,8 @@ impl Bore {
     /// Energy lost to the walls since the start (Joules), viscous and thermal together; `0` without
     /// [`Params::with_walls`] (the flat `sigma` books nothing).
     pub fn wall_loss(&self) -> f64 {
-        self.walls.as_ref().map_or(0.0, |s| s.lost())
+        let bore = self.walls.as_ref().map_or(0.0, |s| s.lost());
+        self.holes.as_ref().map_or(bore, |h| bore + h.lost())
     }
 
     /// Pressure at node `index` — a microphone pickup.
@@ -940,7 +1066,8 @@ impl Bore {
         self.pressure[index]
     }
 
-    /// Far-field monopole read-out: the bell's net volume acceleration `dU_out/dt` (m³/s²).
+    /// Far-field monopole read-out: the net volume acceleration `dU_out/dt` (m³/s²) out of every opening,
+    /// the ends and any tone holes together.
     ///
     /// [`crate::radiation::AirRadiation`] reads exactly this, to turn the radiating end into a
     /// listener's pressure.

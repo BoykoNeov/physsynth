@@ -828,6 +828,8 @@ fn a_stalled_newton_solve_is_reported_and_counted() {
             .step()
             .expect("the Jacobian must factor")
             .expect("a nonlinear step");
+        // Cut off after three iterations, a solve can end anywhere: only one at rounding is solved.
+        assert!(!report.converged || report.residual <= 1e3 * report.tol_abs);
         if !report.converged {
             stalled_reports += 1;
             assert!(
