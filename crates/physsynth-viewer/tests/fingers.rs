@@ -151,3 +151,24 @@ fn a_fingering_the_page_does_not_have_is_refused() {
     let why = refusal(&wide);
     assert!(why.contains("narrower") && why.contains("40.0 mm"), "{why}");
 }
+
+/// Blown too gently to speak, the page names the note this fingering would have, not the bare tube's.
+#[test]
+fn a_silent_reed_is_named_by_its_fingering() {
+    let p = json!({"controls": "physical", "losses": "real", "L": 0.52, "gamma": 0.2,
+                   "fingers": "xxoooo", "audio_duration": 0.2});
+    let out = sim(&reed(p));
+    let holes = &out["meta"]["holes"];
+    assert!(holes["played"].is_null() && holes["off_cents"].is_null());
+    assert!(holes["note"].as_str().unwrap().contains("does not speak"));
+    let own = f(&holes["own"]);
+    assert!(
+        (f(&out["meta"]["f1"]) - own).abs() < 1e-3,
+        "{} vs {own}",
+        out["meta"]["f1"]
+    );
+    let pitch = &out["meta"]["sweep"]["pitch"]["cents"];
+    println!("{own} {pitch}");
+    // The reed pulls a note flat by tens of cents; the bare tube is seven semitones away.
+    assert!((0..2).all(|i| f(&pitch[i]).abs() < 200.0), "{pitch}");
+}

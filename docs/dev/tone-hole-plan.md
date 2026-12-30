@@ -120,8 +120,14 @@ Measured at 0.5 s, reed 2500 Hz: within 1 cent of the scale from 10 to 24 mm wid
 at 300 Hz), one so narrow the reed finds no note (8 mm at 147 Hz), a cone or a bell. After four rounds
 the page draws what it has and says how many cents off the note is.
 
-Bars: `viewer/tests/fingers.rs` (five), core's `the_holes_are_placed_for_a_scale`, two browser cases that also
+Bars: `viewer/tests/fingers.rs` (six), core's `the_holes_are_placed_for_a_scale`, two browser cases that also
 check the pitch named beside the play button.
+
+**Plants, each red (12):** a step of the scale; the fingers counted from the wrong end; one reach for every finger;
+the reach backwards; the hole's width; holes not moved after playing; the scale played with another step count than
+the render; the remembered instrument blind to the reed, or to the tube; the render named by the lowest note; the
+expected note blind to the holes; the physics page's fingers never lifting. The one before last passed until a
+reed too gently blown to speak had a bar.
 
 ## 7. Next: the human's call
 
