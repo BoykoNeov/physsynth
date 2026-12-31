@@ -53,6 +53,8 @@ pub const REED_AUDIO_MAX: f64 = 1.0;
 pub const REED_ANIM_MAX: f64 = 0.1;
 /// Bounds the RENDER only; the sweeps are separate.
 pub const REED_WORK_MAX: i64 = 300_000;
+/// The same for a melody, which plays for longer.
+pub const MELODY_WORK_MAX: i64 = 900_000;
 /// Pinned: at `lambda = 1`, `fs = c0 N / L`.
 pub const REED_LAMBDA: f64 = 1.0;
 /// Bore radius (m).
@@ -933,11 +935,10 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
         )));
     }
     // A held note has settled within a second; moving fingers need the time to play.
-    let held = p["play"].as_str().is_none_or(|play| play == "hold");
-    let longest = if held {
-        REED_AUDIO_MAX
-    } else {
-        fingers::MOVING_AUDIO_MAX
+    let (longest, budget) = match p["play"].as_str() {
+        None | Some("hold") => (REED_AUDIO_MAX, REED_WORK_MAX),
+        Some("melody") => (fingers::MELODY_AUDIO_MAX, MELODY_WORK_MAX),
+        Some(_) => (fingers::MOVING_AUDIO_MAX, REED_WORK_MAX),
     };
     if !(0.0 < audio_dur && audio_dur <= longest) {
         return Err(Refusal::Param(format!(
@@ -958,9 +959,9 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     let (fs, l) = (info.fs, info.l);
     let f1 = info.note()?;
     let n_steps = round_int(audio_dur * fs).max(1);
-    if n_steps > REED_WORK_MAX {
+    if n_steps > budget {
         return Err(Refusal::Param(format!(
-            "this render needs {n_steps} steps (budget {REED_WORK_MAX}). At lambda = 1, fs = \
+            "this render needs {n_steps} steps (budget {budget}). At lambda = 1, fs = \
              c0*N/L — so N buys the sample rate, not just the grid. Shorten audio_duration or \
              lower N."
         )));

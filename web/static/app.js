@@ -771,6 +771,7 @@ function showFingers() {
   $("wind-play-field").hidden = !fingering();
   showParam("finger_ms", playing() !== "hold");
   showParam("trill_rate", playing() === "trill");
+  $("wind-melody-field").hidden = playing() !== "melody";
   $("wind-fingers-field").hidden = !canHaveHoles();
   const f = fingering();
   $("finger-row").hidden = !f;
@@ -783,10 +784,20 @@ function showFingers() {
   });
 }
 
-// Moving fingers may take three seconds over it (the server's limit); a held reed note one.
+// The button writes the fingers of the row above into the melody, by their name in the scale if they have one.
+$("wind-melody-add").addEventListener("click", () => {
+  const f = fingering(), lifted = [...f].filter((c) => c === "o").length;
+  const inScale = f === "x".repeat(FINGERS - lifted) + "o".repeat(lifted);
+  const note = inScale ? ["do", "re", "mi", "fa", "sol", "la", "ti"][lifted] : f;
+  $("wind-melody").value = `${$("wind-melody").value.trim()} ${note}`.trim();
+  $("wind-melody").dispatchEvent(new Event("change", { bubbles: true }));
+});
+$("wind-melody").addEventListener("change", () => scheduleAuto());
+
+// Moving fingers may take three seconds over it and a melody eight (the server's limits); a held reed note one.
 function limitReedAudio() {
   if (modelSel.value !== "reed") return;
-  sliders.audio_duration.max = playing() === "hold" ? "1" : "3";
+  sliders.audio_duration.max = { hold: "1", melody: "8" }[playing()] || "3";
   setSlider("audio_duration", +sliders.audio_duration.value);
 }
 function limitTubeWidth() {
@@ -1876,6 +1887,9 @@ for (const sel of [controlsSel, $("wind-losses"), $("wind-shape"), $("wind-finge
   if (sel) sel.addEventListener("change", () => {
     updateVisibility();
     updateLambdaHint();
+    // A melody has its own notes: the fingers are then only what its button adds.
+    if (sel.id === "wind-fingers" && playing() === "melody"
+        && renderedParams && renderedParams.play === "melody") return;
     scheduleAuto();
   });
 }
@@ -1939,6 +1953,7 @@ function gatherParams() {
     if (tubeShape() !== "cylinder") p.shape = tubeShape();
     if (fingering()) p.fingers = fingering();
     if (playing() !== "hold") p.play = playing();
+    if (playing() === "melody") p.melody = $("wind-melody").value;
   }
   for (const k in sliders) p[k] = +sliders[k].value * (scaleOf[k] || 1);
   if (nonlinearChk) p.nonlinear = nonlinearChk.checked;
@@ -6977,6 +6992,7 @@ function applyUrlParams(q) {
     const v = q.get(key), sel = $(id);
     if (v !== null && sel && [...sel.options].some((o) => o.value === v)) sel.value = v;
   }
+  for (const [key, id] of TEXTS) if (q.has(key)) $(id).value = q.get(key);
   // Seed the regime tracker so the FIRST domain change after a deep link knows what it is leaving.
   prevDomain = domainSel ? domainSel.value : null;
 }
@@ -6999,6 +7015,7 @@ function applyUrlSliders(q) {
   const notes = [];
   q.forEach((raw, key) => {
     if (key === "model" || key === "domain" || key === "view") return;
+    if (TEXTS.some(([k]) => k === key)) return;
     // The plate's selects, set by applyUrlParams; a value no option carries is reported, not
     // swallowed (the rule above, for a select).
     const selId = { controls: "controls", losses: "wind-losses", shape: "wind-shape", fingers: "wind-fingers", play: "wind-play", material: "plate-material", set_by: setBySelId(),
@@ -7044,6 +7061,8 @@ const SELECTS = [["losses", "wind-losses"], ["shape", "wind-shape"], ["fingers",
 const CHECKS = [["nonlinear", "nonlinear"], ["seed_velocity", "seed-velocity"],
                 ["ring_time", "coupled-ring"]];
 
+const TEXTS = [["melody", "wind-melody"]];
+
 // Put the page in the state a deep link describes, from a clean start: every control the link does
 // not name is at that model's default, whatever was on the page before.
 function loadQuery(q) {
@@ -7058,6 +7077,7 @@ function loadQuery(q) {
     $(id).selectedIndex = 0;
   }
   for (const [, id] of CHECKS) $(id).checked = $(id).defaultChecked;
+  for (const [, id] of TEXTS) $(id).value = $(id).defaultValue;
   controlsSel.innerHTML = domainSel.innerHTML = "";   // so neither keeps the last page's choice
   applyUrlParams(q);
   applyModelRanges();
@@ -7083,6 +7103,7 @@ function currentQuery() {
   for (const [key, id] of CHECKS) {
     if (!gated($(id)) && $(id).checked !== $(id).defaultChecked) q.set(key, $(id).checked ? "1" : "0");
   }
+  for (const [key, id] of TEXTS) if (!gated($(id))) q.set(key, $(id).value);
   for (const k in sliders) {
     if (!gated(sliders[k]) && Math.abs(+sliders[k].value - defaultOf[k]) > 1e-9) {
       q.set(k, String(+(+sliders[k].value * scaleOf[k]).toPrecision(12)));

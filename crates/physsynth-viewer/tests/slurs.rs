@@ -226,3 +226,76 @@ fn a_movement_the_page_does_not_have_is_refused() {
     assert!(why(json!({"audio_duration": 1.2})).contains("(0, 1"));
     assert!(why(json!({"audio_duration": 3.1, "play": "slur"})).contains("(0, 3"));
 }
+
+/// Every note where its beats put it, and, by Fourier on the page's own sound, at its own pitch.
+#[test]
+fn a_melody_plays_its_notes_for_their_lengths() {
+    // `fingers` is where none of it starts; the two mi are one note of 1.5 beats; 7 beats in 2.8 s.
+    let p = json!({"play": "melody", "fingers": "xxoooo", "audio_duration": 2.8, "finger_ms": 14.0,
+                   "melody": " do sol:2  mi mi:0.5 xxxoxx:1.5 do:1 "});
+    let out = sim(&reed(p));
+    let holes = &out["meta"]["holes"];
+    assert_eq!(
+        letters(&out),
+        ["xxxxxx", "xxoooo", "xxxxoo", "xxxoxx", "xxxxxx"]
+    );
+    let sound = decode_f32(out["audio"]["b64"].as_str().unwrap());
+    let fs = f(&out["audio"]["fs"]);
+    let ends = [0.4, 1.2, 1.8, 2.4, 2.8];
+    let mut start = 0.0;
+    // do, sol and mi of a scale on 196 Hz; the cross-fingering lies between re and fa.
+    let scale = [Some(0.0), Some(700.0), Some(400.0), None, Some(0.0)];
+    for (i, (end, up)) in ends.into_iter().zip(scale).enumerate() {
+        let note = &holes["notes"][i];
+        assert!((f(&note["at"]) - start).abs() < 1e-12, "{i}: {note}");
+        let played = f(&note["played"]);
+        let slice = &sound[((start + 0.12) * fs) as usize..((end - 0.01) * fs) as usize];
+        let heard = ear(slice, fs, played);
+        println!("{i}: {played:.2}, by Fourier {heard:.2}");
+        assert!(cents(heard, played).abs() < 3.0, "{heard} {played}");
+        let above = cents(played, 196.0);
+        match up {
+            Some(up) => assert!((above - up).abs() < 3.0, "{i}: {above}"),
+            None => assert!(above > 200.0 && above < 500.0, "{above}"),
+        }
+        start = end;
+    }
+    assert_eq!(holes["play"], "melody");
+    assert_eq!(out["meta"]["spectrum"]["applies"], true);
+    assert_eq!(out["energy"]["balance"]["measured"]["pass"], true);
+}
+
+/// It may last eight seconds, on a budget of its own.
+#[test]
+fn a_melody_may_last_longer_than_a_scale() {
+    let p = json!({"play": "melody", "melody": "do re", "audio_duration": 8.0, "N": 128});
+    let out = sim(&reed(p));
+    assert!(out["error"].is_null(), "{}", out["error"]);
+    assert_eq!(f(&out["meta"]["holes"]["notes"][1]["at"]), 4.0);
+    let long = json!({"play": "melody", "melody": "do re", "audio_duration": 8.1});
+    assert!(refusal(&reed(long)).contains("(0, 8"));
+}
+
+#[test]
+fn a_melody_that_cannot_be_read_is_refused() {
+    let why = |melody: Value| refusal(&reed(json!({"play": "melody", "melody": melody})));
+    for word in [
+        "ut", "Do", "xxxxx", "xxxxxxx", "xxxxxé", "xxxxxa", "mi:", "mi:0", "mi:-1", "mi:nan",
+        "mi:inf", "mi:65", "mi:1:2", ":2",
+    ] {
+        let text = why(json!(format!("do {word} re")));
+        assert!(text.contains("like mi:2") && text.contains(word), "{text}");
+    }
+    for none in [
+        json!(null),
+        json!(3),
+        json!(""),
+        json!("do"),
+        json!("do do:2"),
+    ] {
+        assert!(why(none).contains("two different notes"));
+    }
+    assert!(why(json!("do re ".repeat(33))).contains("at most 64"));
+    // 21 beats in 0.8 s: the shortest note has 19 ms, though the average has 267.
+    assert!(why(json!("do:10 re:0.5 do:10.5")).contains("19 ms for the shortest"));
+}

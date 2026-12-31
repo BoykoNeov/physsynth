@@ -82,6 +82,7 @@ const PRESETS = [
     ["Clarinet, low note", "model=reed&domain=radiating&controls=musical&f0=146.83&audio_duration=1"],
     ["Clarinet, six holes, playing sol", "model=reed&domain=radiating&controls=musical&fingers=xxoooo&f0=146.83&audio_duration=1"],
     ["Clarinet, a scale in one breath", "model=reed&domain=radiating&controls=musical&fingers=xxxxxx&play=scale&f0=146.83&audio_duration=2"],
+    ["Clarinet, a melody", "model=reed&domain=radiating&controls=musical&fingers=xxxxxx&play=melody&melody=do+re+mi+do:2+re+mi+do+mi+fa+sol:2+mi+fa+sol:2&f0=146.83&audio_duration=5"],
     ["Clarinet trill", "model=reed&domain=radiating&controls=musical&fingers=xxxooo&play=trill&trill_rate=10&f0=146.83&audio_duration=1.5"],
     ["Clarinet with a bell", "model=reed&domain=radiating&controls=musical&shape=bell&f0=146.83&audio_duration=1"],
     ["Sax-like cone, low note", "model=reed&domain=radiating&controls=musical&shape=cone&width_mm=12&f0=146.83&audio_duration=1"],
@@ -213,7 +214,7 @@ function pitchOf(data) {
     // The keys go by the note the sound starts on.
     const [a, b] = holes.notes.map((n) => n.played || n.still);
     const last = holes.notes[holes.notes.length - 1];
-    const to = holes.play === "scale" ? last.played || last.still : b;
+    const to = ["scale", "melody"].includes(holes.play) ? last.played || last.still : b;
     if (a) return { hz: a, exact: true, to, back: holes.play === "trill" };
     return { hz: holes.own, exact: false };
   }

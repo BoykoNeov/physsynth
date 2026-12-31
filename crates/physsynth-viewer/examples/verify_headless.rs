@@ -316,6 +316,12 @@ const CASES: &[(&str, &str)] = &[
         "reed_scale",
         "model=reed&domain=radiating&controls=musical&fingers=xxxxxx&play=scale&audio_duration=2",
     ),
+    // A melody (§11), the last note a cross-fingering.
+    (
+        "reed_melody",
+        "model=reed&domain=radiating&controls=musical&fingers=xxxxxx&play=melody\
+         &melody=do%20mi:2%20re:0.5%20xxxoxx&audio_duration=3.5",
+    ),
     (
         "reed_trill",
         "model=reed&domain=radiating&losses=real&L=0.5&fingers=xxxxoo&play=trill&trill_rate=10",

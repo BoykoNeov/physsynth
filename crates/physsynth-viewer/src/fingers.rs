@@ -10,7 +10,8 @@
 //! * with the physics controls the length is given, and the scale is the tube's own notes'.
 //!
 //! `play` moves the fingers during the note (§9 there): `hold`, the page without it; `slur`, to the next note
-//! halfway through; `trill`, back and forth with it; `scale`, through every note from there on.
+//! halfway through; `trill`, back and forth with it; `scale`, through every note from there on. `melody` (§11)
+//! plays the notes the request's `melody` lists instead, each with its length.
 
 use std::sync::Mutex;
 
@@ -29,6 +30,9 @@ use crate::{fnum, wind, Refusal};
 /// A fingering: which holes are open, from the reed down.
 pub type Fingers = [bool; HOLES];
 
+/// The notes of the scale, from every finger down.
+const STEPS: [&str; HOLES + 1] = ["do", "re", "mi", "fa", "sol", "la", "ti"];
+
 /// The holes are placed until every note of the scale is this near (cents)...
 pub const SCALE_CENTS: f64 = 1.0;
 /// ...or this many times. Most are there in four. On a cone moving a hole can change how far the reed pulls its
@@ -37,6 +41,18 @@ pub const SCALE_CENTS: f64 = 1.0;
 const ROUNDS: usize = 8;
 /// A note this far (cents) from the scale's is another partial, not this one out of tune.
 const LOST_CENTS: f64 = 600.0;
+
+/// Six letters, `x` for a finger down and `o` for one lifted, from the reed down.
+fn read_letters(text: &str) -> Option<Fingers> {
+    if text.len() != HOLES || !text.bytes().all(|c| c == b'x' || c == b'o') {
+        return None;
+    }
+    let mut open = [false; HOLES];
+    for (hole, c) in open.iter_mut().zip(text.bytes()) {
+        *hole = c == b'o';
+    }
+    Some(open)
+}
 
 /// The fingering a request asks for.
 pub fn parse(p: &Value, tube: Option<&RealTube>) -> Result<Option<Fingers>, Refusal> {
@@ -50,17 +66,7 @@ pub fn parse(p: &Value, tube: Option<&RealTube>) -> Result<Option<Fingers>, Refu
             asked.as_str().map_or_else(|| asked.to_string(), repr_str)
         ))
     };
-    if text.chars().count() != HOLES {
-        return Err(bad());
-    }
-    let mut open = [false; HOLES];
-    for (hole, c) in open.iter_mut().zip(text.chars()) {
-        *hole = match c {
-            'x' => false,
-            'o' => true,
-            _ => return Err(bad()),
-        };
-    }
+    let open = read_letters(text).ok_or_else(bad)?;
     match tube {
         None => Err(Refusal::Param("tone holes need real losses.".into())),
         Some(t) if t.shape == Shape::Bell => Err(Refusal::Param(
@@ -78,6 +84,12 @@ pub const FINGER: Finger = Finger {
 };
 /// The longest render of a note the fingers move in (s): a held one has all it needs in less.
 pub const MOVING_AUDIO_MAX: f64 = 3.0;
+/// The longest render of a melody (s).
+pub const MELODY_AUDIO_MAX: f64 = 8.0;
+/// The most notes a melody has.
+const MELODY_NOTES: usize = 64;
+/// The longest note of a melody (beats).
+const MELODY_BEATS: f64 = 64.0;
 /// The runs that place the holes for one need be no longer than this (s).
 pub const PLACING_AUDIO: f64 = 0.5;
 /// A last note shorter than this (s) is not analysed on its own.
@@ -92,6 +104,46 @@ pub struct Moves {
     /// How long they take (s).
     pub travel: f64,
     play: &'static str,
+}
+
+/// The notes of `melody`, and each one's length in beats. A note is `do` to `ti` or a fingering's six letters,
+/// with `:` and its beats after it unless they are 1. The same note again is one longer note: in one breath
+/// nothing parts the two.
+fn melody(p: &Value) -> Result<(Vec<Fingers>, Vec<f64>), Refusal> {
+    let text = p.get("melody").and_then(Value::as_str).unwrap_or("");
+    let (mut notes, mut beats) = (Vec::new(), Vec::new());
+    if text.split_whitespace().count() > MELODY_NOTES {
+        return Err(Refusal::Param(format!(
+            "a melody has at most {MELODY_NOTES} notes."
+        )));
+    }
+    for word in text.split_whitespace() {
+        let (name, length) = word.split_once(':').unwrap_or((word, "1"));
+        let open = match STEPS.iter().position(|s| *s == name) {
+            Some(n) => Some(lifted(n)),
+            None => read_letters(name),
+        };
+        let length = (length.parse().ok()).filter(|b| *b > 0.0 && *b <= MELODY_BEATS);
+        let (Some(open), Some(length)) = (open, length) else {
+            return Err(Refusal::Param(format!(
+                "a note of the melody is do, re, mi, fa, sol, la, ti or six letters x and o, then : and its \
+                 length in beats (over 0, at most {MELODY_BEATS}) if that is not 1, like mi:2; got {}.",
+                repr_str(word)
+            )));
+        };
+        if notes.last() == Some(&open) {
+            *beats.last_mut().expect("as many as notes") += length;
+        } else {
+            notes.push(open);
+            beats.push(length);
+        }
+    }
+    if notes.len() < 2 {
+        return Err(Refusal::Param(
+            "a melody needs two different notes at least, like do re mi:2.".into(),
+        ));
+    }
+    Ok((notes, beats))
 }
 
 /// The fingering after `open`, going up: the lowest finger that is down is lifted. None above the last.
@@ -111,9 +163,10 @@ impl Moves {
                 Some("slur") => "slur",
                 Some("trill") => "trill",
                 Some("scale") => "scale",
+                Some("melody") => "melody",
                 _ => {
                     return Err(Refusal::Param(format!(
-                        "play must be hold, slur, trill or scale, got {v}."
+                        "play must be hold, slur, trill, scale or melody, got {v}."
                     )))
                 }
             },
@@ -142,27 +195,55 @@ impl Moves {
         if walk.len() == 1 {
             walk = (0..=HOLES).rev().map(lifted).collect();
         }
+        let mut lengths = None;
         let notes: Vec<Fingers> = match play {
             "scale" => walk,
             "slur" => walk[..2].to_vec(),
+            "melody" => {
+                let (notes, beats) = melody(p)?;
+                lengths = Some(beats);
+                notes
+            }
             _ => {
                 let count = ((secs * rate).round() as usize).max(2);
                 (0..count).map(|i| walk[i % 2]).collect()
             }
         };
         let each = secs / notes.len() as f64;
-        if travel > each {
+        let (at, shortest) = match &lengths {
+            None => ((0..notes.len()).map(|i| i as f64 * each).collect(), each),
+            Some(beats) => {
+                let beat = secs / beats.iter().sum::<f64>();
+                let starts = beats.iter().scan(0.0, |sum, b| {
+                    let at = *sum * beat;
+                    *sum += b;
+                    Some(at)
+                });
+                let least = beats.iter().copied().fold(f64::INFINITY, f64::min);
+                (starts.collect::<Vec<f64>>(), beat * least)
+            }
+        };
+        if travel > shortest {
             return Err(Refusal::Param(format!(
-                "{} notes in {secs} s leave {:.0} ms for each, and a finger takes {:.0} ms to move: \
+                "{} notes in {secs} s leave {:.0} ms for {}, and a finger takes {:.0} ms to move: \
                  lengthen the audio, or move faster{}.",
                 notes.len(),
-                1e3 * each,
+                1e3 * shortest,
+                if lengths.is_some() {
+                    "the shortest"
+                } else {
+                    "each"
+                },
                 1e3 * travel,
-                if play == "trill" { ", or trill slower" } else { "" }
+                if play == "trill" {
+                    ", or trill slower"
+                } else {
+                    ""
+                }
             )));
         }
         Ok(Some(Moves {
-            at: (0..notes.len()).map(|i| i as f64 * each).collect(),
+            at,
             notes,
             travel,
             play,
@@ -456,6 +537,12 @@ pub fn add_moves(holes: &mut Value, moves: &Moves, notes: &[Played], frame_times
             hz(second),
             notes.len()
         ),
+        "melody" => format!(
+            "A melody of {} notes in one breath, from {} to {}; each finger takes {ms:.0} ms.",
+            notes.len(),
+            hz(first),
+            hz(last)
+        ),
         _ => format!(
             "{} notes in one breath, from {} to {}; each finger takes {ms:.0} ms.",
             notes.len(),
@@ -519,13 +606,12 @@ pub fn holes_json(
         .zip(played)
         .map(|(want, f)| 1200.0 * (f / want).log2());
     let or_null = |v: Option<f64>| v.map_or(Value::Null, num);
-    let name = ["do", "re", "mi", "fa", "sol", "la", "ti"];
     let mut text = match step {
         Some(0) => "Every finger is down: do, the lowest note.".to_owned(),
         Some(n) => format!(
             "{n} finger{} lifted from the open end: {}.",
             if n == 1 { "" } else { "s" },
-            name[n]
+            STEPS[n]
         ),
         None => "A cross-fingering: a finger is down below an open hole, which flattens the note."
             .to_owned(),
@@ -550,7 +636,7 @@ pub fn holes_json(
     // A note the reed does not play cannot say where its hole goes: that one is placed as if it were pulled
     // as far as the lowest.
     let lost: Vec<&str> = (made.iter())
-        .flat_map(|m| name.iter().zip(&m.scale))
+        .flat_map(|m| STEPS.iter().zip(&m.scale))
         .filter(|(_, played)| played.is_none())
         .map(|(name, _)| *name)
         .collect();

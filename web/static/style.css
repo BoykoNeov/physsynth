@@ -75,6 +75,12 @@ select {
   padding: 7px 8px; font-size: 14px;
 }
 
+.field input[type=text] {
+  background: var(--card); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 6px;
+  padding: 7px 8px; font-size: 14px; width: 100%; box-sizing: border-box;
+}
+
 .slider { margin: 8px 0 12px; }
 .slider .row { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 2px; }
 .slider .name { color: var(--muted); font-size: 12px; }

@@ -132,7 +132,7 @@ reed too gently blown to speak had a bar.
 ## 7. Next: the human's call
 
 - **Holes on the bell,** and on the bore page. (The cone's are done, §10.)
-- **A melody of one's own:** any fingerings, each with its length. The page has a slur, a trill and the scale (§9).
+- **Tonguing:** a melody (§11) is one breath, so a note cannot be repeated and there are no rests.
 
 ## 8. Fingers that move during a note
 
@@ -230,3 +230,19 @@ Bars: two in the ruler's module, two in core's `tests/tone_hole.rs`, four in the
 first width when moved; the bore's radius, the air between nodes and the mass beside taken from the closed end; the
 radius from the open one; one width in the payload; the lost notes unnamed, or the played ones named; a bell let
 through; four rounds. The step a hole is moved by is only the search's speed: halved, it finds the same holes.
+
+## 11. A melody
+
+Asked for by the human, 2026-12-31. `play: "melody"` plays what `melody` lists: notes apart by spaces, each `do` to `ti`
+or a fingering's six letters, then `:` and its beats unless that is 1 (`do re mi:2 xxxoxx:0.5`). The beats share out
+`audio_duration`, up to 8 s, on a step budget of its own (900 000). At most 64 notes. `fingers` says only that there are holes; on
+the page the finger row is what the button adds to the text. The same note twice running is one longer note: nothing parts
+them in one breath. Everything else is §9's.
+
+Measured at D3, reed 2500 Hz, N = 128: thirteen notes in 5 s, and leaps up to do-ti, within 0.3 cents of the
+same fingerings held on the 16 mm cylinder; 3.5 cents on the 12 mm cone at a quarter second a note.
+
+Bars: three in the viewer's `tests/slurs.rs`, browser case `reed_melody`.
+
+**Plants, each red (5):** the same note twice left as two; every note one beat long; the shortest note's time taken as
+the average; the step budget of the other plays; the melody starting on `fingers`.
