@@ -230,9 +230,9 @@ fn a_movement_the_page_does_not_have_is_refused() {
 /// Every note where its beats put it, and, by Fourier on the page's own sound, at its own pitch.
 #[test]
 fn a_melody_plays_its_notes_for_their_lengths() {
-    // `fingers` is where none of it starts; the two mi are one note of 1.5 beats; 7 beats in 2.8 s.
+    // `fingers` is where none of it starts; 7 beats in 2.8 s.
     let p = json!({"play": "melody", "fingers": "xxoooo", "audio_duration": 2.8, "finger_ms": 14.0,
-                   "melody": " do sol:2  mi mi:0.5 xxxoxx:1.5 do:1 "});
+                   "melody": " do sol:2  mi:1.5 xxxoxx:1.5 do:1 "});
     let out = sim(&reed(p));
     let holes = &out["meta"]["holes"];
     assert_eq!(
@@ -281,7 +281,7 @@ fn a_melody_that_cannot_be_read_is_refused() {
     let why = |melody: Value| refusal(&reed(json!({"play": "melody", "melody": melody})));
     for word in [
         "ut", "Do", "xxxxx", "xxxxxxx", "xxxxxé", "xxxxxa", "mi:", "mi:0", "mi:-1", "mi:nan",
-        "mi:inf", "mi:65", "mi:1:2", ":2",
+        "mi:inf", "mi:65", "mi:1:2", ":2", "'", "'-", "''mi", "--", "-:0",
     ] {
         let text = why(json!(format!("do {word} re")));
         assert!(text.contains("like mi:2") && text.contains(word), "{text}");
@@ -291,11 +291,188 @@ fn a_melody_that_cannot_be_read_is_refused() {
         json!(3),
         json!(""),
         json!("do"),
-        json!("do do:2"),
+        json!("do -:2"),
     ] {
-        assert!(why(none).contains("two different notes"));
+        assert!(why(none).contains("two notes at least"));
     }
     assert!(why(json!("do re ".repeat(33))).contains("at most 64"));
     // 21 beats in 0.8 s: the shortest note has 19 ms, though the average has 267.
     assert!(why(json!("do:10 re:0.5 do:10.5")).contains("19 ms for the shortest"));
+}
+
+fn list(v: &Value) -> Vec<f64> {
+    v.as_array().unwrap().iter().map(f).collect()
+}
+
+/// The size of the sound between two times, against another stretch of it.
+fn decibels(x: &[f32], fs: f64, part: (f64, f64), of: (f64, f64)) -> f64 {
+    let rms = |(a, b): (f64, f64)| {
+        let s = &x[(a * fs) as usize..(b * fs) as usize];
+        let mean = s.iter().map(|&v| v as f64).sum::<f64>() / s.len() as f64;
+        (s.iter().map(|&v| (v as f64 - mean).powi(2)).sum::<f64>() / s.len() as f64).sqrt()
+    };
+    20.0 * (rms(part) / rms(of)).log10()
+}
+
+/// The same note twice, a rest, a marked note, and a rest at the end: each where its beats put it, silent between, and at
+/// the pitch of its fingers held.
+#[test]
+fn the_tongue_parts_the_notes_of_a_melody() {
+    // 8 beats of 0.4 s.
+    let p = json!({"play": "melody", "audio_duration": 3.2, "finger_ms": 14.0, "tongue_ms": 60.0,
+                   "melody": "mi mi - do \'sol sol xxxoxx -", "animation_window": 0.1});
+    let out = sim(&reed(p));
+    let holes = &out["meta"]["holes"];
+    assert_eq!(
+        letters(&out),
+        ["xxxxoo", "xxxxoo", "xxxxxx", "xxoooo", "xxoooo", "xxxoxx"]
+    );
+    let spans = [
+        (0.0, 0.34),
+        (0.4, 0.8),
+        (1.2, 1.54),
+        (1.6, 1.94),
+        (2.0, 2.4),
+        (2.4, 2.8),
+    ];
+    let sound = decode_f32(out["audio"]["b64"].as_str().unwrap());
+    let fs = f(&out["audio"]["fs"]);
+    for (i, (at, until)) in spans.into_iter().enumerate() {
+        let note = &holes["notes"][i];
+        assert!((f(&note["at"]) - at).abs() < 1e-9, "{i}: {note}");
+        assert!((f(&note["until"]) - until).abs() < 1e-9, "{i}: {note}");
+        let played = f(&note["played"]);
+        let slice = &sound[((at + 0.12) * fs) as usize..((until - 0.01) * fs) as usize];
+        let heard = ear(slice, fs, played);
+        println!("{i}: {played:.2}, by Fourier {heard:.2}");
+        assert!(cents(heard, played).abs() < 3.0, "{heard} {played}");
+        if i < 5 {
+            let still = f(&note["still"]);
+            assert!(cents(played, still).abs() < 1.5, "{played} {still}");
+        }
+    }
+    // The rest falls silent as the tube rings out, and so does the end; the note after a rest is as loud as before it.
+    let of = (0.6, 0.78);
+    let dips: Vec<f64> = [(0.38, 0.4), (1.1, 1.2), (3.1, 3.2), (1.4, 1.52)]
+        .map(|part| decibels(&sound, fs, part, of))
+        .to_vec();
+    println!("{dips:.1?} dB");
+    assert!(dips[0] < -3.0 && dips[1] < -30.0 && dips[2] < -30.0);
+    assert!(dips[3].abs() < 3.0, "{dips:?}");
+    // Between do and sol the finger moves under the tongue; sol to its cross-fingering is slurred.
+    assert_eq!(f(&holes["tongued"]), 5.0);
+    assert_eq!(f(&holes["tongue_ms"]), 60.0);
+    let note = holes["note"].as_str().unwrap();
+    assert!(note.contains("stops the reed 5 times, for 60 ms"), "{note}");
+    // What is said of the note is said of the last one, not of the silence after it.
+    assert_eq!(out["meta"]["speaks"], true);
+    assert_eq!(out["meta"]["spectrum"]["applies"], true);
+    assert_eq!(holes["played"], holes["notes"][5]["played"]);
+    // The books have the tongue in them, and close.
+    let balance = &out["energy"]["balance"];
+    assert_eq!(balance["measured"]["pass"], true, "{balance}");
+    assert!(balance["channels"]["tongue"].is_array());
+    assert!(f(&out["meta"]["budget"]["tongue_frac"]) != 0.0);
+
+    // The picture is of the tongue's first visit, at 0.34 s, 5 ms on its way; the reed is shut under it.
+    let (times, way) = (list(&out["frame_times"]), list(&holes["tongue"]));
+    let opening = list(&out["opening_frames"]);
+    assert!(times[0] < 0.34 && times[times.len() - 1] > 0.405);
+    for ((&t, &w), &open) in times.iter().zip(&way).zip(&opening) {
+        let ease = |x: f64| 0.5 - 0.5 * (std::f64::consts::PI * x.clamp(0.0, 1.0)).cos();
+        let want = ease((t - 0.34) / 5e-3) - ease((t - 0.4) / 5e-3);
+        assert!((w - want).abs() < 1e-3, "{t}: {w} {want}");
+        assert!(!(0.348..0.4).contains(&t) || open == 0.0, "{t}: {open}");
+    }
+}
+
+/// The fingers change under the tongue: they are there when it lets the reed go.
+#[test]
+fn the_fingers_move_while_the_tongue_is_on() {
+    let p = json!({"play": "melody", "audio_duration": 0.8, "finger_ms": 30.0, "tongue_ms": 50.0, "N": 64,
+                   "melody": "do \'sol", "animation_window": 0.1});
+    let out = sim(&reed(p));
+    let holes = &out["meta"]["holes"];
+    let (times, heights) = (list(&out["frame_times"]), list(&holes["heights"]));
+    for (i, &t) in times.iter().enumerate() {
+        let way = ((t - 0.37) / 0.03).clamp(0.0, 1.0);
+        let want = 0.5 - 0.5 * (std::f64::consts::PI * way).cos();
+        assert!((heights[6 * i + 5] - want).abs() < 1e-3, "{t}");
+    }
+    assert!(times[0] < 0.35 && times[times.len() - 1] > 0.4);
+    assert!((f(&holes["notes"][0]["until"]) - 0.35).abs() < 1e-12);
+}
+
+/// On the stiffest reed and the softest the tongue shuts the channel, at any breath.
+#[test]
+fn it_shuts_every_reed_of_the_page() {
+    for (f_reed, gamma) in [(4000.0, 0.45), (800.0, 0.45), (4000.0, 0.8)] {
+        let p = json!({"play": "melody", "melody": "do do", "audio_duration": 0.6, "tongue_ms": 80.0,
+                       "controls": "physical", "losses": "real", "L": 0.4, "N": 128,
+                       "f_reed": f_reed, "gamma": gamma, "animation_window": 0.1});
+        let out = sim(&reed(p));
+        assert!(out["error"].is_null(), "{}", out["error"]);
+        let (times, opening) = (list(&out["frame_times"]), list(&out["opening_frames"]));
+        let under = |t: f64| (0.235..0.3).contains(&t);
+        let open = times.iter().zip(&opening).filter(|(&t, _)| under(t));
+        let most = open.map(|(_, &o)| o).fold(0.0, f64::max);
+        println!("{f_reed} {gamma}: {most:.2e}");
+        assert_eq!(most, 0.0);
+        assert_eq!(out["energy"]["balance"]["measured"]["pass"], true);
+    }
+}
+
+#[test]
+fn a_tongue_with_no_time_is_refused() {
+    let why = |more: Value| {
+        let mut p = reed(json!({"play": "melody"}));
+        common::merge(&mut p, more);
+        refusal(&p)
+    };
+    assert!(why(json!({"melody": "- do re"})).contains("not a rest"));
+    for ms in [14.0, 101.0] {
+        assert!(why(json!({"melody": "do do", "tongue_ms": ms})).contains("tongue_ms"));
+    }
+    // 100 ms a note, 90 of them the tongue's.
+    let short = why(json!({"melody": "do do do do do do do do", "tongue_ms": 90.0}));
+    assert!(short.contains("10 ms for the shortest") && short.contains("tongue shorter"));
+    let rest = why(json!({"melody": "do:3 -:0.25 do:4.75", "tongue_ms": 40.0}));
+    assert!(rest.contains("shortest rest is 25 ms"), "{rest}");
+    // A rest as long as the tongue stays is not too short for it.
+    let p = json!({"play": "melody", "melody": "do:3.5 -:0.5 do:4", "tongue_ms": 50.0, "N": 48});
+    let out = sim(&reed(p));
+    assert!(out["error"].is_null(), "{}", out["error"]);
+}
+
+/// With nothing tongued there is no tongue in the payload, whatever its time.
+#[test]
+fn a_slurred_melody_has_no_tongue() {
+    let p = |ms: f64| {
+        let p = json!({"play": "melody", "melody": "do re", "N": 48, "tongue_ms": ms});
+        sim(&reed(p))
+    };
+    let out = p(20.0);
+    assert_eq!(out, p(90.0));
+    assert!(out["meta"]["holes"].get("tongue").is_none());
+    assert!(out["energy"]["balance"]["channels"].get("tongue").is_none());
+}
+
+/// A rest after the last note changes nothing the page says of that note: the tongue's silence is not in it.
+#[test]
+fn a_rest_at_the_end_is_not_the_last_note() {
+    let meta = |melody: &str, secs: f64| {
+        let p = json!({"play": "melody", "melody": melody, "audio_duration": secs, "N": 48});
+        sim(&reed(p))["meta"].clone()
+    };
+    let (plain, rested) = (meta("do re", 0.8), meta("do re -", 1.2));
+    let (a, b) = (f(&plain["ac_level"]), f(&rested["ac_level"]));
+    println!("level {a} {b}");
+    assert!((b / a - 1.0).abs() < 0.02, "{a} {b}");
+    let duty = |m: &Value| f(&m["beating"]["duty"]);
+    println!("shut {} {}", duty(&plain), duty(&rested));
+    assert!(duty(&plain) > 0.0 && (duty(&rested) - duty(&plain)).abs() < 0.02);
+    // The spectrum's lines are as sharp.
+    let odd = |m: &Value| f(&m["spectrum"]["third_second"]);
+    println!("lines {} {}", odd(&plain), odd(&rested));
+    assert!((odd(&rested) / odd(&plain) - 1.0).abs() < 0.1);
 }

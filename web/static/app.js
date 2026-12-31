@@ -69,7 +69,7 @@ const LABELS = {
   width_frac: "bridge width", depth: "bridge depth", thread_position: "thread position",
   room_size: "room size", air_h: "air grid h", air_cfl: "air Courant", wall_zeta: "wall impedance ζ",
   mic_position: "mic position", slice_position: "slice position", plate_N: "plate grid N",
-  finger_ms: "finger travel", trill_rate: "trill notes",
+  finger_ms: "finger travel", tongue_ms: "tongue on the reed", trill_rate: "trill notes",
   gamma: "blowing pressure γ", f_reed: "reed frequency", q_reed: "reed Q",
   bow_position: "bow position", v_bow: "bow speed", force: "bow force",
   sharpness: "friction sharpness",
@@ -94,7 +94,7 @@ const PLAY_LABELS = {
   sigma_body: "Body damping", sigma_plate: "Plate damping", distance: "Listening distance",
   clearance: "Fret clearance", rail_frac: "Fretboard length", rail_stiffness: "Fret hardness",
   bell_ratio_exp: "Bell size", width_mm: "Tube width", gamma: "Blowing pressure", f_reed: "Reed frequency",
-  finger_ms: "Finger travel time", trill_rate: "Trill speed",
+  finger_ms: "Finger travel time", tongue_ms: "Tongue on the reed", trill_rate: "Trill speed",
   q_reed: "Reed resonance", wall_zeta: "Wall hardness", mic_position: "Mic position",
   sharpness: "Rosin (friction sharpness)", tension: "Head tension",
 };
@@ -771,6 +771,7 @@ function showFingers() {
   $("wind-play-field").hidden = !fingering();
   showParam("finger_ms", playing() !== "hold");
   showParam("trill_rate", playing() === "trill");
+  showParam("tongue_ms", playing() === "melody");
   $("wind-melody-field").hidden = playing() !== "melody";
   $("wind-fingers-field").hidden = !canHaveHoles();
   const f = fingering();
@@ -784,14 +785,19 @@ function showFingers() {
   });
 }
 
-// The button writes the fingers of the row above into the melody, by their name in the scale if they have one.
-$("wind-melody-add").addEventListener("click", () => {
+// The buttons write into the melody. The first writes the fingers of the row above, by their name in the scale if they have one.
+function addToMelody(piece) {
+  $("wind-melody").value = `${$("wind-melody").value.trim()} ${piece}`.trim();
+  $("wind-melody").dispatchEvent(new Event("change", { bubbles: true }));
+}
+function fingeredNote() {
   const f = fingering(), lifted = [...f].filter((c) => c === "o").length;
   const inScale = f === "x".repeat(FINGERS - lifted) + "o".repeat(lifted);
-  const note = inScale ? ["do", "re", "mi", "fa", "sol", "la", "ti"][lifted] : f;
-  $("wind-melody").value = `${$("wind-melody").value.trim()} ${note}`.trim();
-  $("wind-melody").dispatchEvent(new Event("change", { bubbles: true }));
-});
+  return inScale ? ["do", "re", "mi", "fa", "sol", "la", "ti"][lifted] : f;
+}
+$("wind-melody-add").addEventListener("click", () => addToMelody(fingeredNote()));
+$("wind-melody-tongued").addEventListener("click", () => addToMelody(`'${fingeredNote()}`));
+$("wind-melody-rest").addEventListener("click", () => addToMelody("-"));
 $("wind-melody").addEventListener("change", () => scheduleAuto());
 
 // Moving fingers may take three seconds over it and a melody eight (the server's limits); a held reed note one.
@@ -3255,6 +3261,15 @@ function drawReedPane(g, W, H, mL) {
       g.fillRect(px(st), y0 + 1, Math.max(1, px(i - 1) - px(st)), paneH - 2);
     } else i++;
   }
+  // The tongue: a band along the bottom, as strong as the tongue is far on its way to the reed.
+  const tongue = payload.meta.holes && payload.meta.holes.tongue;
+  if (tongue) {
+    for (let k = 0; k < n; k++) {
+      if (!(tongue[k] > 0)) continue;
+      g.fillStyle = `rgba(240,150,190,${(0.9 * tongue[k]).toFixed(2)})`;
+      g.fillRect(px(k), y0 + paneH - 5, Math.max(1, paneW / (n - 1)), 4);
+    }
+  }
   // H0, the rest opening
   g.strokeStyle = "rgba(139,152,168,.45)"; g.setLineDash([2, 3]);
   g.beginPath(); g.moveTo(x0, py(reedH0)); g.lineTo(x0 + paneW, py(reedH0)); g.stroke();
@@ -3276,6 +3291,10 @@ function drawReedPane(g, W, H, mL) {
              + `${bt.duty != null ? (100 * bt.duty).toFixed(0) : "?"}% of the time, `
              + `${bt.per_period != null ? bt.per_period.toFixed(2) : "?"}× per period`,
              x0, y0 - 4);
+  if (tongue) {
+    g.fillStyle = "#f096be";
+    g.fillText("← tongue on the reed", x0 + paneW + 6, y0 + paneH);
+  }
   g.restore();
 }
 
@@ -3871,12 +3890,15 @@ function drawBalance() {
           : `tube walls ${(100 * bud.wall_frac).toFixed(1)}%  ·  `) +
         (bud.fingers_frac === undefined ? ""
           : `moving fingers ${(100 * bud.fingers_frac).toFixed(3)}%  ·  `) +
+        (bud.tongue_frac === undefined ? ""
+          : `tongue ${(100 * bud.tongue_frac).toFixed(3)}%  ·  `) +
         `stored ${(100 * bud.stored_frac).toFixed(1)}%`
       : "";
     out.textContent =
       `MEASURED balance · ΔE == mouth work − jet − lip damping` +
       `${b.channels && b.channels.walls ? " − walls" : ""}`
-      + `${b.channels && b.channels.fingers ? " − fingers" : ""} · residual ` +
+      + `${b.channels && b.channels.fingers ? " − fingers" : ""}`
+      + `${b.channels && b.channels.tongue ? " − tongue" : ""} · residual ` +
       `${mb.residual.toExponential(2)}\n` +
       `tol ${mb.tol.toExponential(0)}  →  ${ok ? "PASS ✓" : "FAIL ✗"}  ·  ` +
       `drop the measured loss and it is ${mb.naive_residual.toExponential(2)} ` +

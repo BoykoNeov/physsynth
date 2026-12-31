@@ -11,17 +11,19 @@
 //!
 //! `play` moves the fingers during the note (§9 there): `hold`, the page without it; `slur`, to the next note
 //! halfway through; `trill`, back and forth with it; `scale`, through every note from there on. `melody` (§11)
-//! plays the notes the request's `melody` lists instead, each with its length.
+//! plays the notes the request's `melody` lists instead, each with its length; there the tongue (§12) stops the reed
+//! between two notes that are the same, before a note marked `'`, and for a rest, `-`.
 
 use std::sync::Mutex;
 
 use physsynth_core::tone_hole::{Finger, HoleError};
+use physsynth_core::tongue::Tongue;
 use physsynth_core::wind_tuning::{
     read_played_note, reed_reach, Heard, RealTube, RealTubeError, Shape, HOLES, SCALE,
 };
 use serde_json::{json, Value};
 
-use crate::py::{finite_list, num, repr_str, round_int};
+use crate::py::{finite_list, int, num, repr_str, round_int};
 use crate::reed::{
     mouthpiece_run, musical_tube, FarEnd, Musical, REED_LAMBDA, REED_SETTLE_FRAC, REED_SPEAK_GATE,
 };
@@ -82,6 +84,14 @@ pub const FINGER: Finger = Finger {
     rim: 3e-3,
     lift: 1e-2,
 };
+/// The tip of a tongue: soft, and lossy enough to stop the page's reeds without a bounce. Chosen, not measured.
+pub const TONGUE: Tongue = Tongue {
+    stiffness: 3000.0,
+    resistance: 0.3,
+    away: 1e-3,
+};
+/// How long the tongue takes to reach the reed or leave it (s).
+const TONGUE_TRAVEL: f64 = 5e-3;
 /// The longest render of a note the fingers move in (s): a held one has all it needs in less.
 pub const MOVING_AUDIO_MAX: f64 = 3.0;
 /// The longest render of a melody (s).
@@ -99,51 +109,80 @@ pub const SETTLED: f64 = 0.1;
 #[derive(Debug, Clone)]
 pub struct Moves {
     pub notes: Vec<Fingers>,
-    /// When the fingers leave for each note (s); the first is there from the start.
+    /// When each note starts (s): the fingers leave for it, or the tongue lets it go.
     pub at: Vec<f64>,
+    /// When it stops (s): at the next, or when the tongue comes.
+    until: Vec<f64>,
+    /// When the fingers leave for it (s); the first is there from the start.
+    leave: Vec<f64>,
+    /// From when to when the tongue is on the reed (s), but for its way there and back.
+    pub tongue: Vec<(f64, f64)>,
+    /// How long it stays between two notes (s).
+    touch: f64,
     /// How long they take (s).
     pub travel: f64,
     play: &'static str,
 }
 
-/// The notes of `melody`, and each one's length in beats. A note is `do` to `ti` or a fingering's six letters,
-/// with `:` and its beats after it unless they are 1. The same note again is one longer note: in one breath
-/// nothing parts the two.
-fn melody(p: &Value) -> Result<(Vec<Fingers>, Vec<f64>), Refusal> {
+/// A piece of a melody, with its length in beats.
+#[derive(Clone, Copy, PartialEq)]
+enum Piece {
+    /// A note, and whether the tongue parts it from the one before.
+    Note(Fingers, bool),
+    Rest,
+}
+
+/// The pieces of `melody`. A note is `do` to `ti` or a fingering's six letters, after `'` if it is tongued; `-` is a
+/// rest. Each has `:` and its beats after it unless they are 1. The same note again is always tongued: nothing else
+/// parts the two.
+fn melody(p: &Value) -> Result<Vec<(Piece, f64)>, Refusal> {
     let text = p.get("melody").and_then(Value::as_str).unwrap_or("");
-    let (mut notes, mut beats) = (Vec::new(), Vec::new());
     if text.split_whitespace().count() > MELODY_NOTES {
         return Err(Refusal::Param(format!(
-            "a melody has at most {MELODY_NOTES} notes."
+            "a melody has at most {MELODY_NOTES} notes and rests."
         )));
     }
+    let mut pieces: Vec<(Piece, f64)> = Vec::new();
     for word in text.split_whitespace() {
         let (name, length) = word.split_once(':').unwrap_or((word, "1"));
+        let (name, marked) = match name.strip_prefix('\'') {
+            Some(rest) => (rest, true),
+            None => (name, false),
+        };
         let open = match STEPS.iter().position(|s| *s == name) {
             Some(n) => Some(lifted(n)),
             None => read_letters(name),
         };
+        let piece = match open {
+            Some(open) => {
+                let before = pieces.last().map(|(piece, _)| *piece);
+                let again = matches!(before, Some(Piece::Note(last, _)) if last == open);
+                Some(Piece::Note(open, marked || again))
+            }
+            None => (word.starts_with('-') && name == "-").then_some(Piece::Rest),
+        };
         let length = (length.parse().ok()).filter(|b| *b > 0.0 && *b <= MELODY_BEATS);
-        let (Some(open), Some(length)) = (open, length) else {
+        let (Some(piece), Some(length)) = (piece, length) else {
             return Err(Refusal::Param(format!(
-                "a note of the melody is do, re, mi, fa, sol, la, ti or six letters x and o, then : and its \
-                 length in beats (over 0, at most {MELODY_BEATS}) if that is not 1, like mi:2; got {}.",
+                "a note of the melody is do, re, mi, fa, sol, la, ti or six letters x and o, with ' before it to \
+                 tongue it, and - is a rest; then : and its length in beats (over 0, at most {MELODY_BEATS}) if \
+                 that is not 1, like mi:2; got {}.",
                 repr_str(word)
             )));
         };
-        if notes.last() == Some(&open) {
-            *beats.last_mut().expect("as many as notes") += length;
-        } else {
-            notes.push(open);
-            beats.push(length);
-        }
+        pieces.push((piece, length));
     }
-    if notes.len() < 2 {
+    if matches!(pieces.first(), Some((Piece::Rest, _))) {
         return Err(Refusal::Param(
-            "a melody needs two different notes at least, like do re mi:2.".into(),
+            "a melody starts with a note, not a rest.".into(),
         ));
     }
-    Ok((notes, beats))
+    if pieces.iter().filter(|(p, _)| *p != Piece::Rest).count() < 2 {
+        return Err(Refusal::Param(
+            "a melody needs two notes at least, like do re mi:2.".into(),
+        ));
+    }
+    Ok(pieces)
 }
 
 /// The fingering after `open`, going up: the lowest finger that is down is lifted. None above the last.
@@ -151,6 +190,11 @@ fn above_it(open: &Fingers) -> Option<Fingers> {
     let mut next = *open;
     *next.iter_mut().rev().find(|o| !**o)? = true;
     Some(next)
+}
+
+/// From 0 to 1 as `x` goes, setting off and arriving gently.
+fn gently(x: f64) -> f64 {
+    0.5 - 0.5 * (std::f64::consts::PI * x.clamp(0.0, 1.0)).cos()
 }
 
 impl Moves {
@@ -187,6 +231,7 @@ impl Moves {
         };
         let travel = 1e-3 * within("finger_ms", 20.0, 5.0, 100.0)?;
         let rate = within("trill_rate", 8.0, 2.0, 20.0)?;
+        let touch = 1e-3 * within("tongue_ms", 40.0, 15.0, 100.0)?;
         // Up through the scale, or with every finger lifted already, down.
         let mut walk = vec![*first];
         while let Some(next) = above_it(&walk[walk.len() - 1]) {
@@ -195,67 +240,129 @@ impl Moves {
         if walk.len() == 1 {
             walk = (0..=HOLES).rev().map(lifted).collect();
         }
-        let mut lengths = None;
-        let notes: Vec<Fingers> = match play {
-            "scale" => walk,
-            "slur" => walk[..2].to_vec(),
-            "melody" => {
-                let (notes, beats) = melody(p)?;
-                lengths = Some(beats);
-                notes
-            }
+        let slurred = |notes: Vec<Fingers>| -> Vec<(Piece, f64)> {
+            notes
+                .into_iter()
+                .map(|n| (Piece::Note(n, false), 1.0))
+                .collect()
+        };
+        let pieces = match play {
+            "scale" => slurred(walk),
+            "slur" => slurred(walk[..2].to_vec()),
+            "melody" => melody(p)?,
             _ => {
                 let count = ((secs * rate).round() as usize).max(2);
-                (0..count).map(|i| walk[i % 2]).collect()
+                slurred((0..count).map(|i| walk[i % 2]).collect())
             }
         };
-        let each = secs / notes.len() as f64;
-        let (at, shortest) = match &lengths {
-            None => ((0..notes.len()).map(|i| i as f64 * each).collect(), each),
-            Some(beats) => {
-                let beat = secs / beats.iter().sum::<f64>();
-                let starts = beats.iter().scan(0.0, |sum, b| {
-                    let at = *sum * beat;
-                    *sum += b;
-                    Some(at)
-                });
-                let least = beats.iter().copied().fold(f64::INFINITY, f64::min);
-                (starts.collect::<Vec<f64>>(), beat * least)
-            }
+        let moves = Moves::timed(&pieces, secs, travel, touch, play);
+        let shortest = |spans: &mut dyn Iterator<Item = (f64, f64)>| {
+            spans.map(|(a, b)| b - a).fold(f64::INFINITY, f64::min)
         };
-        if travel > shortest {
+        let least = shortest(&mut moves.at.iter().copied().zip(moves.until.iter().copied()));
+        // A hair's breadth of rounding is not a hurry.
+        if travel > least * (1.0 + 1e-9) {
             return Err(Refusal::Param(format!(
                 "{} notes in {secs} s leave {:.0} ms for {}, and a finger takes {:.0} ms to move: \
                  lengthen the audio, or move faster{}.",
-                notes.len(),
-                1e3 * shortest,
-                if lengths.is_some() {
+                moves.notes.len(),
+                1e3 * least.max(0.0),
+                if play == "melody" {
                     "the shortest"
                 } else {
                     "each"
                 },
                 1e3 * travel,
-                if play == "trill" {
-                    ", or trill slower"
-                } else {
-                    ""
+                match play {
+                    "trill" => ", or trill slower",
+                    _ if !moves.tongue.is_empty() => ", or tongue shorter",
+                    _ => "",
                 }
             )));
         }
-        Ok(Some(Moves {
-            at,
-            notes,
+        let rest = shortest(&mut moves.tongue.iter().copied());
+        if touch > rest * (1.0 + 1e-9) {
+            return Err(Refusal::Param(format!(
+                "the shortest rest is {:.0} ms, and the tongue stays {:.0} ms on the reed: lengthen the audio \
+                 or the rest, or tongue shorter.",
+                1e3 * rest,
+                1e3 * touch
+            )));
+        }
+        Ok(Some(moves))
+    }
+
+    /// The pieces one after another over `secs` seconds, each as long as its share of the beats.
+    fn timed(
+        pieces: &[(Piece, f64)],
+        secs: f64,
+        travel: f64,
+        touch: f64,
+        play: &'static str,
+    ) -> Moves {
+        let mut m = Moves {
+            notes: Vec::new(),
+            at: Vec::new(),
+            until: Vec::new(),
+            leave: Vec::new(),
+            tongue: Vec::new(),
+            touch,
             travel,
             play,
-        }))
+        };
+        let whole: f64 = pieces.iter().map(|(_, beats)| beats).sum();
+        let mut beats = 0.0;
+        // When the tongue came for the rest that is on, if one is.
+        let mut resting = None;
+        for (piece, length) in pieces {
+            let start = beats * (secs / whole);
+            beats += length;
+            let Piece::Note(open, tongued) = *piece else {
+                if resting.is_none() {
+                    resting = Some(start);
+                    *m.until.last_mut().expect("a note before a rest") = start;
+                }
+                continue;
+            };
+            let on = match resting.take() {
+                Some(on) => Some(on),
+                None => (tongued && !m.at.is_empty()).then_some(start - touch),
+            };
+            if let Some(last) = m.until.last_mut() {
+                *last = on.unwrap_or(start);
+            }
+            // While the tongue is on, the fingers can be there before the note is.
+            m.leave.push(on.map_or(start, |on| on.max(start - travel)));
+            m.tongue.extend(on.map(|on| (on, start)));
+            m.notes.push(open);
+            m.at.push(start);
+            m.until.push(secs);
+        }
+        // Nothing lifts the tongue after the last note.
+        m.tongue.extend(resting.map(|on| (on, f64::INFINITY)));
+        m
+    }
+
+    /// How far the tongue is on its way (0 away, 1 pressed) at `t` seconds.
+    pub fn tongue_way(&self, t: f64) -> f64 {
+        let gone = |since: f64| gently((t - since) / TONGUE_TRAVEL);
+        self.tongue
+            .iter()
+            .map(|&(on, off)| gone(on) - gone(off))
+            .fold(0.0, f64::max)
+    }
+
+    /// When the first thing after the start happens (s).
+    pub fn first_change(&self) -> f64 {
+        let tongue = self.tongue.first().map_or(f64::INFINITY, |t| t.0);
+        self.leave[1].min(tongue)
     }
 
     /// How high each finger is (m) at `t` seconds. It sets off and arrives gently.
     pub fn heights(&self, t: f64) -> [f64; HOLES] {
-        let i = self.at.iter().rposition(|&at| at <= t).unwrap_or(0);
+        let i = self.leave.iter().rposition(|&at| at <= t).unwrap_or(0);
         let (from, to) = (&self.notes[i.saturating_sub(1)], &self.notes[i]);
-        let way = ((t - self.at[i]) / self.travel).clamp(0.0, 1.0);
-        let way = 0.5 - 0.5 * (std::f64::consts::PI * way).cos();
+        let way = gently((t - self.leave[i]) / self.travel);
         std::array::from_fn(|h| match (from[h], to[h]) {
             (false, true) => FINGER.lift * way,
             (true, false) => FINGER.lift * (1.0 - way),
@@ -268,10 +375,15 @@ impl Moves {
         &self.notes[self.notes.len() - 1]
     }
 
-    /// When the last note stands on its own (s), if it stands long enough to be analysed.
-    pub fn settled(&self, secs: f64) -> Option<f64> {
+    /// From when the last note stands on its own (s), if it stands long enough to be analysed.
+    pub fn settled(&self) -> Option<f64> {
         let from = self.at[self.at.len() - 1] + self.travel;
-        (secs - from >= SETTLED).then_some(from)
+        (self.last_until() - from >= SETTLED).then_some(from)
+    }
+
+    /// When the last note stops (s).
+    pub fn last_until(&self) -> f64 {
+        self.until[self.until.len() - 1]
     }
 }
 
@@ -279,8 +391,9 @@ impl Moves {
 #[derive(Debug, Clone, Copy)]
 pub struct Played {
     pub fingers: Fingers,
-    /// When the fingers left for it (s).
+    /// When it started and when it stopped (s).
     pub at: f64,
+    pub until: f64,
     /// What it sounded (Hz), if it was long enough to read by ear.
     pub heard: Option<f64>,
     /// What the reed plays with the fingers still there (Hz), where that is known.
@@ -322,7 +435,7 @@ pub fn listen(
 ) -> Result<Vec<Played>, Refusal> {
     let sample = |t: f64| ((t * fs).round() as usize).min(pickup.len());
     let one = |i: usize| {
-        let end = moves.at.get(i + 1).map_or(pickup.len(), |&t| sample(t));
+        let end = sample(moves.until[i]);
         let slice = &pickup[sample(moves.at[i] + moves.travel).min(end)..end];
         let open = moves.notes[i];
         let own = own_note(&tube.fingered(&open), l)?;
@@ -331,6 +444,7 @@ pub fn listen(
         Ok(Played {
             fingers: open,
             at: moves.at[i],
+            until: moves.until[i],
             heard: note(heard),
             still,
         })
@@ -537,6 +651,16 @@ pub fn add_moves(holes: &mut Value, moves: &Moves, notes: &[Played], frame_times
             hz(second),
             notes.len()
         ),
+        "melody" if !moves.tongue.is_empty() => format!(
+            "A melody of {} notes in one breath, from {} to {}. The tongue stops the reed {} time{}, for {:.0} ms \
+             between two notes; each finger takes {ms:.0} ms.",
+            notes.len(),
+            hz(first),
+            hz(last),
+            moves.tongue.len(),
+            if moves.tongue.len() == 1 { "" } else { "s" },
+            1e3 * moves.touch
+        ),
         "melody" => format!(
             "A melody of {} notes in one breath, from {} to {}; each finger takes {ms:.0} ms.",
             notes.len(),
@@ -573,12 +697,18 @@ pub fn add_moves(holes: &mut Value, moves: &Moves, notes: &[Played], frame_times
     holes["notes"] = (notes.iter())
         .map(|n| {
             json!({
-                "fingers": letters(&n.fingers), "at": num(n.at),
+                "fingers": letters(&n.fingers), "at": num(n.at), "until": num(n.until),
                 "played": or_null(n.heard), "still": or_null(n.still),
             })
         })
         .collect();
     holes["note"] = json!(text);
+    if !moves.tongue.is_empty() {
+        let ways: Vec<f64> = frame_times.iter().map(|&t| moves.tongue_way(t)).collect();
+        holes["tongue"] = finite_list(&ways, Some(4));
+        holes["tongued"] = int(moves.tongue.len() as i64);
+        holes["tongue_ms"] = num(1e3 * moves.touch);
+    }
 }
 
 fn letters(open: &Fingers) -> String {

@@ -568,10 +568,11 @@
             <span>Melody</span>
             <input type="text" id="wind-melody" value="do re mi do:2 re mi do" spellcheck="false" autocomplete="off" />
           </label>
-          <div class="chips"><button type="button" class="chip" id="wind-melody-add">Add the fingers above</button></div>
-          <p class="hint open">do to ti, or six letters from the reed down: x for a finger down, o for one lifted. A length in beats goes after a colon, like mi:2. The sound length is shared among the beats. The same note twice is one longer note, as in one breath.</p>
+          <div class="chips"><button type="button" class="chip" id="wind-melody-add">Add the fingers above</button> <button type="button" class="chip" id="wind-melody-tongued">Add them tongued</button> <button type="button" class="chip" id="wind-melody-rest">Add a rest</button></div>
+          <p class="hint open">do to ti, or six letters from the reed down: x for a finger down, o for one lifted. A length in beats goes after a colon, like mi:2. The sound length is shared among the beats. The notes are slurred in one breath. A ' before a note tongues it, and the same note twice is always tongued. A - is a rest.</p>
         </div>
         <div class="slider" data-param="finger_ms" data-min="5" data-max="100" data-step="1" data-val="20" data-unit="ms" data-fixed="0"></div>
+        <div class="slider" data-param="tongue_ms" data-min="15" data-max="100" data-step="1" data-val="40" data-unit="ms" data-fixed="0"></div>
         <div class="slider" data-param="trill_rate" data-min="2" data-max="20" data-step="0.5" data-val="8" data-unit="/s" data-fixed="1"></div>
         <div class="slider" data-param="width_mm" data-min="4" data-max="40" data-step="0.5" data-val="16" data-unit="mm" data-fixed="1"></div>
         <div class="slider" data-param="bell_ratio_exp" data-min="-4" data-max="1.4" data-step="0.1" data-val="-3.5" data-fixed="1" data-domain="radiating" data-hide-musical="bore reed"></div>

@@ -129,5 +129,6 @@ pub mod string_nonlinear;
 pub mod string_stiff;
 pub mod string_tuning;
 pub mod tone_hole;
+pub mod tongue;
 pub mod wall_loss;
 pub mod wind_tuning;

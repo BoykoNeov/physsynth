@@ -154,6 +154,7 @@
 use crate::bore::{self, Bore};
 use crate::pyfloat::scalar_pow;
 use crate::root::{self, RootError};
+use crate::tongue::{self, Tongue, TongueError};
 
 /// A construction-time rejection. Every variant's `Display` is the Python original's message
 /// verbatim, because the suite matches on the text.
@@ -290,6 +291,8 @@ pub struct Params {
     pub c_reed: f64,
     /// Reactive stiffening of the scalar equation (>= 2), constant across the run.
     pub d: f64,
+    /// The player's tongue, if there is one ([`Params::with_tongue`]).
+    pub tongue: Option<Tongue>,
 }
 
 impl Params {
@@ -374,7 +377,31 @@ impl Params {
             cy_prev,
             c_reed,
             d,
+            tongue: None,
         })
+    }
+
+    /// The reed with a tongue beside it, out of its way until [`ReedBore::move_tongue`] moves it.
+    pub fn with_tongue(mut self, tongue: Tongue) -> Result<Params, TongueError> {
+        tongue.check()?;
+        self.tongue = Some(tongue);
+        Ok(self)
+    }
+
+    /// The step's coefficients while something drags on the reed with `drag` (N s/m) against its velocity.
+    fn dragged(&self, drag: f64) -> Params {
+        let gk = self.g * self.k;
+        let more = 0.5 * drag * self.k / self.mr;
+        let den = self.den + more;
+        let c_reed = self.c_reed * (self.den / den);
+        Params {
+            den,
+            cy_n: self.cy_n * (self.den / den),
+            cy_prev: (0.5 * gk + more - 1.0) / den,
+            c_reed,
+            d: 2.0 + self.p_pref0 * self.sr * c_reed / (2.0 * self.k),
+            ..self.clone()
+        }
     }
 }
 
@@ -413,6 +440,8 @@ pub struct State {
     pub fallbacks: usize,
     /// Completed steps.
     pub n: usize,
+    /// The tongue, when [`Params::tongue`] is one.
+    pub tongue: tongue::State,
 }
 
 impl State {
@@ -432,6 +461,7 @@ impl State {
             reed_damp_work: 0.0,
             fallbacks: 0,
             n: 0,
+            tongue: tongue::State::default(),
         }
     }
 
@@ -588,9 +618,22 @@ pub fn inject(
 ) -> Result<(), BracketFailure> {
     let p_rigid = p_next[0];
     let opening = s.reed_opening(p);
+    // A tongue on the reed changes the coefficients, and its own place adds a force.
+    let (mut dragged, mut pushed) = (None, 0.0);
+    if let Some(t) = &p.tongue {
+        if s.tongue.meet(s.y) {
+            let with = p.dragged(t.drag(p.k));
+            pushed = (p.k * p.k / p.mr) * s.tongue.known_force(t, p.k) / with.den;
+            dragged = Some(with);
+        }
+    }
+    let p = dragged.as_ref().unwrap_or(p);
 
     // `y_hist` is the dp-independent part of `y^{n+1}`; `yd_hist` its part of `y' = (y+ - y-)/2k`.
-    let y_hist = ((p.cy_n * s.y) + (p.cy_prev * s.y_prev)) - (p.c_reed * s.p_mouth);
+    let mut y_hist = ((p.cy_n * s.y) + (p.cy_prev * s.y_prev)) - (p.c_reed * s.p_mouth);
+    if dragged.is_some() {
+        y_hist += pushed;
+    }
     let yd_hist = (y_hist - s.y_prev) / (2.0 * p.k);
     // `C_const` collects everything known: the node balance minus the reed-sweep history term.
     let c_const = (p_rigid + p_old) - ((p.p_pref0 * p.sr) * yd_hist);
@@ -628,6 +671,9 @@ pub fn commit(p: &Params, s: &mut State) {
     // `k * self.Mr * self.g * self.reed_velocity ** 2` — `** 2` is libm's `pow`, and through
     // `scalar_pow` so that a release build does not fold the literal exponent (§17.2).
     s.reed_damp_work += ((k * p.mr) * p.g) * scalar_pow(s.reed_velocity, 2.0);
+    if let Some(t) = &p.tongue {
+        s.tongue.commit(t, k, s.reed_velocity);
+    }
     s.n += 1;
 }
 
@@ -656,11 +702,11 @@ pub struct ReedBore {
 impl ReedBore {
     /// Build from a validated parameter set and an air column, at rest.
     pub fn new(p: Params, bore: Bore, p_mouth: f64) -> ReedBore {
-        ReedBore {
-            p,
-            s: State::at_rest(p_mouth),
-            bore,
+        let mut s = State::at_rest(p_mouth);
+        if let Some(t) = &p.tongue {
+            s.tongue = tongue::State::held(t, t.away, 0.0);
         }
+        ReedBore { p, s, bore }
     }
 
     /// The parameters.
@@ -688,6 +734,26 @@ impl ReedBore {
         self.bore.move_fingers(heights);
     }
 
+    /// Have the tongue's face at `height` (m) over the reed's rest at the end of the next step; negative presses. To move it,
+    /// call this at every step of the way. [`tongue::State::work`] books what that does.
+    ///
+    /// # Panics
+    /// If the reed was not given a tongue ([`Params::with_tongue`]).
+    pub fn move_tongue(&mut self, height: f64) {
+        assert!(self.p.tongue.is_some(), "a reed with a tongue");
+        self.s.tongue.next = height;
+    }
+
+    /// Start with the tongue already held at `height`, its spring as squeezed as the reed's place says and its books empty.
+    ///
+    /// # Panics
+    /// If the reed was not given a tongue ([`Params::with_tongue`]).
+    pub fn hold_tongue(&mut self, height: f64) {
+        let t = self.p.tongue.as_ref().expect("a reed with a tongue");
+        let y = 0.5 * (self.s.y + self.s.y_prev);
+        self.s.tongue = tongue::State::held(t, height, y);
+    }
+
     /// Advance one step: the bore's leapfrog with the reed injecting at node 0, then commit the
     /// reed state and book the energy channels.
     pub fn step(&mut self) -> Result<(), BracketFailure> {
@@ -710,12 +776,12 @@ impl ReedBore {
         Ok(())
     }
 
-    /// Total stored energy `E_bore + E_reed` (J) — the quantity the balance identity tracks.
+    /// Total stored energy `E_bore + E_reed` (J), and what the tongue's spring holds — the quantity the balance identity tracks.
     ///
     /// **Not** conserved: the mouth is active. Assert
     /// `E^n - E^0 == mouth_work - jet_loss - reed_damp_work`, not conservation.
     pub fn energy(&self) -> f64 {
-        self.bore.energy() + self.s.reed_energy(&self.p)
+        self.bore.energy() + self.s.reed_energy(&self.p) + self.s.tongue.energy()
     }
 
     /// Pressure at the mouthpiece node `p0` (Pa) — the natural playing signal.
@@ -727,10 +793,12 @@ impl ReedBore {
     ///
     /// The exciter money test. `energy()` already carries the bore's `radiated_energy`, so a
     /// radiating bell needs no extra term, and real walls and moving fingers book their own
-    /// ([`Bore::wall_loss`], [`Bore::finger_work`]) — but
+    /// ([`Bore::wall_loss`], [`Bore::finger_work`]), as the tongue does ([`tongue::State`]) — but
     /// the flat `sigma` is booked nowhere, so this only closes for `sigma = 0`.
     pub fn balance_error(&self, e0: f64) -> f64 {
-        (self.energy() + self.bore.wall_loss() - self.bore.finger_work() - e0)
+        (self.energy() + self.bore.wall_loss() - self.bore.finger_work() + self.s.tongue.loss
+            - self.s.tongue.work
+            - e0)
             - (self.s.mouth_work - self.s.jet_loss - self.s.reed_damp_work)
     }
 }

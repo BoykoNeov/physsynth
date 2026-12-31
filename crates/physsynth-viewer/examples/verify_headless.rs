@@ -322,6 +322,12 @@ const CASES: &[(&str, &str)] = &[
         "model=reed&domain=radiating&controls=musical&fingers=xxxxxx&play=melody\
          &melody=do%20mi:2%20re:0.5%20xxxoxx&audio_duration=3.5",
     ),
+    // The tongue (§12): the same note twice, a rest, a marked note.
+    (
+        "reed_tongued",
+        "model=reed&domain=radiating&controls=musical&fingers=xxxxxx&play=melody&melody=do%20do%20-%20%27sol\
+         &tongue_ms=50&animation_window=0.1&audio_duration=2",
+    ),
     (
         "reed_trill",
         "model=reed&domain=radiating&losses=real&L=0.5&fingers=xxxxoo&play=trill&trill_rate=10",

@@ -132,7 +132,7 @@ reed too gently blown to speak had a bar.
 ## 7. Next: the human's call
 
 - **Holes on the bell,** and on the bore page. (The cone's are done, §10.)
-- **Tonguing:** a melody (§11) is one breath, so a note cannot be repeated and there are no rests.
+- **The reed on its lay:** a tongued reed is pushed past shut, with nothing under it but its own spring (§12).
 
 ## 8. Fingers that move during a note
 
@@ -236,8 +236,8 @@ through; four rounds. The step a hole is moved by is only the search's speed: ha
 Asked for by the human, 2026-12-31. `play: "melody"` plays what `melody` lists: notes apart by spaces, each `do` to `ti`
 or a fingering's six letters, then `:` and its beats unless that is 1 (`do re mi:2 xxxoxx:0.5`). The beats share out
 `audio_duration`, up to 8 s, on a step budget of its own (900 000). At most 64 notes. `fingers` says only that there are holes; on
-the page the finger row is what the button adds to the text. The same note twice running is one longer note: nothing parts
-them in one breath. Everything else is §9's.
+the page the finger row is what the button adds to the text. The same note twice running was one longer note until
+the tongue (§12). Everything else is §9's.
 
 Measured at D3, reed 2500 Hz, N = 128: thirteen notes in 5 s, and leaps up to do-ti, within 0.3 cents of the
 same fingerings held on the 16 mm cylinder; 3.5 cents on the 12 mm cone at a quarter second a note.
@@ -246,3 +246,54 @@ Bars: three in the viewer's `tests/slurs.rs`, browser case `reed_melody`.
 
 **Plants, each red (5):** the same note twice left as two; every note one beat long; the shortest note's time taken as
 the average; the step budget of the other plays; the melody starting on `fingers`.
+
+## 12. The tongue
+
+Asked for by the human, 2026-12-31. `physsynth_core::tongue`, `reed::Params::with_tongue(Tongue { stiffness, resistance, away })`;
+`ReedBore::move_tongue(height)` before a step puts its face there, over the reed's rest; negative presses.
+
+**The physics.** A soft pad, a spring and a dashpot side by side, that pushes the reed shut and never pulls it.
+The breath stays on. With the channel shut the tube rings out on its own losses; lifted, the reed springs back and speaks again.
+
+**The step.** The spring's energy is `psi^2 / 2`, `psi` stepped beside the reed at its centred velocity, and the force is the mean
+of `psi` before and after. The reed's next place stays linear in the pressure drop, so the scalar solve is the same
+with other coefficients, and passive at any stiffness. Away from the reed the step is the old one to the bit. What the player
+puts in by moving it is booked (`State::work`), and what it takes (`State::loss`). A meeting is counted from the first step
+that starts in contact, so the face is misplaced by up to about a step of its travel.
+
+**On the page** the melody has `'` before a note to tongue it, and `-` for a rest. The same note twice running is always tongued.
+`tongue_ms` (15 to 100, 40 unless asked) is how long the tongue stays between two notes, taken from the first; for a rest it
+stays the rest. It takes 5 ms to come and 5 to go. The fingers change under it, there by the time it lifts. It is pressed until the
+still reed is a tenth past shut, whatever the reed. A melody starts with a note and may end on a rest; what is
+said of the last note is said of it alone, not of the silence after. Payload: `meta.holes.tongue` (its way to the reed, a frame each),
+`until` for each note, and a `tongue` channel in the energy book.
+
+**The tongue's numbers are chosen, not measured:** 3000 N/m and 0.3 N s/m, near critical damping on a 2500 Hz reed.
+
+Measured:
+
+| claim | measured |
+|---|---|
+| books, pressed, thrown about, jumping between two steps, fingers moving too | 1.3e-13 of the breath |
+| held on the reed: rings, dies and settles on both springs and dampings, against the closed form | 4e-4 of the swing |
+| pushed steadily: how far the reed follows behind | 7e-4 |
+| snatched away: the reed goes back on its own spring | 1.4e-4 |
+| a stopped note, half a second on; started again | -94 dB; the same pitch to 0.001 cents |
+| the page's tongued notes against the same fingers held; a rest of 0.4 s | 0.2 cents or so; -71 dB |
+
+**A rest is not silent on the grid.** At `lambda = 1` the ripple at half the sample rate loses nothing to the walls, so a stopped tube
+keeps it: 31 dB under the note on a 64-segment tube, at 22 kHz. The page's sound is filtered below that, and the page
+already warns when half the sample rate is in hearing.
+
+**Not modelled:** the lay the reed is pressed against, the tongue's own mass, and a breath that changes as the tongue works.
+
+Bars: seven in core's `tests/tongue.rs`, six in the viewer's `tests/slurs.rs`, browser case `reed_tongued`.
+
+**Plants, each red (33).** *Core:* the spring's growth within a step or the dashpot left out of the solve; the tongue's speed ignored
+or one-sided; its heat, its work's sign, or what the spring held at parting wrong in the books; the spring kept at
+parting; a tongue that pulls; one put on the reed with its spring slack; the force from one side of the step; its energy left
+out; the air not feeling the stiffer reed; the reed's last place undragged; the force not divided; one that starts on the reed.
+*Page:* a tongue that never moves, comes slowly, or presses no harder on a stiff reed; the fingers waiting for the note; the same
+note or a marked one slurred; a rest that ends early, is too short, or is forgotten at the end; a note said to last under the tongue;
+the tongue off the books or with the wrong sign; its time ignored; the picture taken at the finger; and the last note's
+level, beating or spectrum read on into the silence. Two passed until they had bars of their own: starting on the reed, and the silence.
