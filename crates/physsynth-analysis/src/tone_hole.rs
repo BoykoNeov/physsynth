@@ -127,6 +127,64 @@ pub fn input_impedance(omega: f64, l: f64, a: f64, holes: &[Hole], air: &Air) ->
     through(Some(z), line(omega, a, air), at)
 }
 
+/// As [`input_impedance`], for a tube whose radius at `x` is `radius(x)`: Kirchhoff's equations `p' = -Z U`,
+/// `U' = -Y p`, integrated from the open end back to the closed one (Runge-Kutta, `steps` over the length),
+/// with each hole the T it is in a cylinder as wide as the tube there.
+pub fn tapered_impedance(
+    omega: f64,
+    l: f64,
+    radius: &dyn Fn(f64) -> f64,
+    holes: &[Hole],
+    air: &Air,
+    steps: usize,
+) -> Cx {
+    let (k, w) = (omega / air.c0, cx(omega, 0.0));
+    let z_of = |a: f64| air.rho0 * air.c0 / (PI * a * a);
+    // How fast `z = p / U` changes towards the closed end.
+    let slope = |x: f64, z: Cx| {
+        let a = radius(x);
+        let (series, shunt) = wall_factors(w, a, air);
+        cx(0.0, k * z_of(a)) * series - cx(0.0, k / z_of(a)) * shunt * z * z
+    };
+    // The same for `y = 1 / z`, taken where the pressure is the larger: one of the two is always small.
+    let slope_y = |x: f64, y: Cx| {
+        let a = radius(x);
+        let (series, shunt) = wall_factors(w, a, air);
+        cx(0.0, k / z_of(a)) * shunt - cx(0.0, k * z_of(a)) * series * y * y
+    };
+    let one = cx(1.0, 0.0);
+    let back = |mut z: Cx, from: f64, to: f64| {
+        let count = ((from - to) / l * steps as f64).ceil().max(1.0);
+        let h = (from - to) / count;
+        for i in 0..count as usize {
+            let x = from - i as f64 * h;
+            let runge = |f: &dyn Fn(f64, Cx) -> Cx, v: Cx| {
+                let k1 = f(x, v);
+                let k2 = f(x - 0.5 * h, v + k1 * (0.5 * h));
+                let k3 = f(x - 0.5 * h, v + k2 * (0.5 * h));
+                let k4 = f(x - h, v + k3 * h);
+                v + (k1 + (k2 + k3) * 2.0 + k4) * (h / 6.0)
+            };
+            z = if z.abs() > z_of(radius(x)) {
+                one / runge(&slope_y, one / z)
+            } else {
+                runge(&slope, z)
+            };
+        }
+        z
+    };
+    let mut z = open_end::impedance(k * radius(l)) * z_of(radius(l));
+    let mut at = l;
+    for h in holes.iter().rev() {
+        let a = radius(h.x);
+        z = back(z, at, h.x);
+        let half = cx(0.0, 0.5 * k * series_length(a, h) * z_of(a));
+        z = one / (one / shunt(omega, a, h, air) + one / (z + half)) + half;
+        at = h.x;
+    }
+    back(z, at, 0.0)
+}
+
 /// The first `count` peaks of `|z|` from `lo` upward, in Hz, scanned every `step` and closed in on.
 pub fn peaks(z: impl Fn(f64) -> Cx, lo: f64, step: f64, count: usize) -> Vec<f64> {
     let size = |f: f64| z(2.0 * PI * f).abs();
@@ -199,6 +257,40 @@ mod tests {
             let fit = |r: f64| b * b / (8.0 * r) * (1.0 + 0.207 * (b / r).powi(3));
             let got = matching_length(a, &hole(0.0, b, t, true));
             assert!((got / (fit(a) - fit(a + t)) - 1.0).abs() < 0.02, "{got}");
+        }
+    }
+
+    #[test]
+    fn a_tube_marched_is_the_tube_multiplied() {
+        // A cylinder both ways; its walls and holes with it.
+        let holes = [hole(0.31, 4e-3, 4e-3, true), hole(0.45, 3e-3, 6e-3, false)];
+        for w in [900.0, 2.3e3, 9.1e3, 2.2e4] {
+            let want = input_impedance(w, 0.6, 8e-3, &holes, &AIR);
+            let got = tapered_impedance(w, 0.6, &|_| 8e-3, &holes, &AIR, 2000);
+            assert!(((got - want) / want).abs() < 1e-6, "{w}: {got:?} {want:?}");
+        }
+    }
+
+    #[test]
+    fn a_cone_marched_is_the_spherical_waves() {
+        // Walls next to nothing, so `p = psi / r` with `psi` a plain sine, and the open end's own load.
+        let thin = Air { mu: 1e-9, ..AIR };
+        let (l, from, to) = (0.6, 6e-3, 21e-3);
+        let m = (to - from) / l;
+        for w in [700.0, 1900.0, 5200.0, 9400.0] {
+            let k = w / AIR.c0;
+            let z_of = |a: f64| AIR.rho0 * AIR.c0 / (PI * a * a);
+            let load = open_end::impedance(k * to) * z_of(to);
+            // From the mouth: psi = r p, psi' = r' p + r p', and p' = -j k Z0 U.
+            let (psi, slope) = (load * to, load * m - cx(0.0, k * z_of(to) * to));
+            let (s, c) = (k * l).sin_cos();
+            let (psi0, slope0) = (psi * c - slope * (s / k), psi * (k * s) + slope * c);
+            let p = psi0 * (1.0 / from);
+            let u = (slope0 - p * m) * (1.0 / from) * cx(0.0, 1.0 / (k * z_of(from)));
+            let got = tapered_impedance(w, l, &|x| from + m * x, &[], &thin, 400);
+            let miss = ((got - p / u) / (p / u)).abs();
+            println!("{w}: {miss:.1e}");
+            assert!(miss < 5e-3, "{w}: {miss}");
         }
     }
 

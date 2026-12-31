@@ -31,8 +31,10 @@ pub type Fingers = [bool; HOLES];
 
 /// The holes are placed until every note of the scale is this near (cents)...
 pub const SCALE_CENTS: f64 = 1.0;
-/// ...or this many times. A narrow tube, which the reed pulls furthest, is still a few cents out then.
-const ROUNDS: usize = 4;
+/// ...or this many times. Most are there in four. On a cone moving a hole can change how far the reed pulls its
+/// note by half as much again, so each round leaves up to 0.6 of the miss; a secant step overshoots
+/// near a jump.
+const ROUNDS: usize = 8;
 /// A note this far (cents) from the scale's is another partial, not this one out of tune.
 const LOST_CENTS: f64 = 600.0;
 
@@ -61,8 +63,8 @@ pub fn parse(p: &Value, tube: Option<&RealTube>) -> Result<Option<Fingers>, Refu
     }
     match tube {
         None => Err(Refusal::Param("tone holes need real losses.".into())),
-        Some(t) if t.shape != Shape::Cylinder => Err(Refusal::Param(
-            "tone holes are for the cylinder: the page does not place them on a cone or a bell."
+        Some(t) if t.shape == Shape::Bell => Err(Refusal::Param(
+            "tone holes are for the cylinder and the cone: the page does not place them on a tube with a bell."
                 .into(),
         )),
         Some(_) => Ok(Some(open)),
@@ -545,11 +547,24 @@ pub fn holes_json(
         " The holes are placed so that the tube's own notes make a major scale; the reed plays each \
          somewhat flat."
     };
+    // A note the reed does not play cannot say where its hole goes: that one is placed as if it were pulled
+    // as far as the lowest.
+    let lost: Vec<&str> = (made.iter())
+        .flat_map(|m| name.iter().zip(&m.scale))
+        .filter(|(_, played)| played.is_none())
+        .map(|(name, _)| *name)
+        .collect();
+    if !lost.is_empty() {
+        text += &format!(
+            " At this breath it does not play the low note of {}.",
+            lost.join(", ")
+        );
+    }
     Ok(Some(json!({
         "fingers": letters(&open),
         "x": finite_list(&holes.map(|h| h.x), Some(6)),
         "at": finite_list(&holes.map(|h| h.x / l), Some(6)),
-        "width_mm": num(2e3 * holes[0].radius),
+        "widths_mm": finite_list(&holes.map(|h| 2e3 * h.radius), Some(6)),
         "wall_mm": num(1e3 * holes[0].height),
         "own": num(own),
         "played": or_null(played),

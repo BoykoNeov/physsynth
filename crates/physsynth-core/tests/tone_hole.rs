@@ -71,8 +71,8 @@ impl Rig {
         }
     }
 
-    /// The ruler's impedance of the same tube at `f` Hz.
-    fn theory(&self, f: f64) -> Cx {
+    /// The holes and the gas, as the ruler takes them.
+    fn for_ruler(&self) -> (Vec<Hole>, tube::Air) {
         let walls = self.walls.unwrap();
         let air = tube::Air {
             rho0: self.rho0,
@@ -81,7 +81,7 @@ impl Rig {
             prandtl: walls.prandtl,
             gamma: walls.gamma,
         };
-        let holes: Vec<Hole> = (self.holes.iter())
+        let holes = (self.holes.iter())
             .map(|h| Hole {
                 x: h.x,
                 radius: h.radius,
@@ -89,6 +89,12 @@ impl Rig {
                 open: h.open,
             })
             .collect();
+        (holes, air)
+    }
+
+    /// The ruler's impedance of the same tube at `f` Hz.
+    fn theory(&self, f: f64) -> Cx {
+        let (holes, air) = self.for_ruler();
         ruler::input_impedance(2.0 * PI * f, self.l, self.radii[0], &holes, &air)
     }
 }
@@ -496,4 +502,87 @@ fn the_holes_are_placed_for_a_scale() {
         matches!(short, Err(RealTubeError::Holes(_) | RealTubeError::NoScale)),
         "{short:?}"
     );
+}
+
+/// On a cone each hole is the T it would be in a cylinder as wide as the tube there: against Kirchhoff's
+/// equations marched along the cone.
+#[test]
+fn on_a_cone_the_impedance_peaks_are_the_theorys() {
+    let wide = |x: f64, open| hole(x, 0.45 * (5e-3 + 0.021 * x), 3.5e-3, open);
+    let at = [0.21, 0.27, 0.34, 0.42, 0.5];
+    let mut rigs = Vec::new();
+    for open in [0, 1, 3, 5] {
+        let holes: Vec<_> = (0..5).map(|i| wide(at[i], i + open >= 5)).collect();
+        rigs.push(Rig::new(0.6, 200, |x| 5e-3 + 0.021 * x, &holes));
+    }
+    // Narrowing, in another gas, and a crossed fingering.
+    let odd = [
+        hole(0.1513, 3.1e-3, 6e-3, true),
+        hole(0.2018, 2.4e-3, 3e-3, false),
+        hole(0.2907, 3.3e-3, 7.7e-3, true),
+    ];
+    let mut other = Rig::new(0.43, 200, |x| 9.1e-3 - 0.009 * x, &odd);
+    (other.rho0, other.c0, other.walls) = (0.71, 402.0, Some(GAS));
+    rigs.push(other);
+    for (i, rig) in rigs.iter().enumerate() {
+        let p = rig.params();
+        let (from, to) = (rig.radii[0], rig.radii[200]);
+        let radius = |x: f64| from + (to - from) * x / rig.l;
+        let (holes, air) = rig.for_ruler();
+        let theory = |f: f64| {
+            ruler::tapered_impedance(2.0 * PI * f, rig.l, &radius, &holes, &air, 200).abs()
+        };
+        // The inner length's growth with frequency, left out, begins to show in the second peak, and with every
+        // hole open is 3.5 cents of it.
+        for m in 1..=if i == 3 { 1 } else { 2 } {
+            let (f, _) = tube_resonance(&p, m).unwrap();
+            let (got, high) = peak(|f| input_impedance(&p, f).unwrap().abs(), f);
+            let (want, top) = peak(theory, f);
+            let cents = 1200.0 * (got / want).log2();
+            println!(
+                "rig {i} peak {m}: {want:.2} Hz {cents:+.3} c, height {:.4}",
+                high / top
+            );
+            assert!(cents.abs() < if m == 1 { 0.3 } else { 1.2 }, "{cents}");
+            assert!((high / top - 1.0).abs() < 0.01, "{}", high / top);
+        }
+    }
+}
+
+/// The holes of a cone are as wide for the tube where they are as a cylinder's, and make the same scale.
+#[test]
+fn a_cones_holes_are_placed_for_a_scale() {
+    let bare = RealTube {
+        shape: Shape::Cone,
+        radius: 5e-3,
+        n: 96,
+        end: End::Unflanged,
+        rho0: 0.9,
+        c0: 361.0,
+        air: GAS,
+        holes: None,
+    };
+    let steps = [0.0, 200.0, 400.0, 500.0, 700.0, 900.0, 1100.0];
+    let l = 0.61;
+    // Behind a straight mouthpiece 2/17 of the length, 3.5 times as wide at the end.
+    let radius = |x: f64| 5e-3 * (1.0 + 2.5 * ((x / l - 2.0 / 17.0) / (15.0 / 17.0)).max(0.0));
+    for x in [0.0, 0.05, 0.1, 0.33, 0.61] {
+        assert!((bare.radius_at(l, x) / radius(x) - 1.0).abs() < 1e-12);
+    }
+    for reach in [[0.0; 7], [9e-3, 11e-3, 8e-3, 12e-3, 10e-3, 7e-3, 13e-3]] {
+        let tube = bare.with_scale(l, &reach).unwrap();
+        for h in tube.holes.unwrap() {
+            assert!(!h.open && h.height == 2.5e-3);
+            assert!((h.radius / (0.5 * radius(h.x)) - 1.0).abs() < 1e-12);
+        }
+        let acts = |lifted: usize| {
+            let p = tube.fingered(&std::array::from_fn(|i| i + lifted >= 6));
+            let (f, _) = tube_resonance(&p.at(l).unwrap(), 1).unwrap();
+            361.0 / (4.0 * f) + reach[lifted]
+        };
+        for (lifted, up) in steps.iter().enumerate() {
+            let cents = 1200.0 * (acts(0) / acts(lifted)).log2();
+            assert!((cents - up).abs() < 0.03, "{lifted} lifted: {cents}");
+        }
+    }
 }

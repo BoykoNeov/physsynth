@@ -499,6 +499,22 @@ impl RealTube {
         }
     }
 
+    /// A cone's radius (m) at a `share` of the way to the open end.
+    fn cone_radius(&self, share: f64) -> f64 {
+        let neck = self.mouthpiece();
+        let along = (share - neck).max(0.0) / (1.0 - neck);
+        self.radius * (1.0 + (CONE_RATIO - 1.0) * along)
+    }
+
+    /// The radius (m) at `x` from the closed end of a tube of length `l`.
+    pub fn radius_at(&self, l: f64, x: f64) -> f64 {
+        match (self.shape, self.bell(l)) {
+            (Shape::Cone, _) => self.cone_radius(x / l),
+            (_, Some((length, radius))) => radius((x - (l - length)).max(0.0)).0,
+            _ => self.radius,
+        }
+    }
+
     /// The bore before its walls: shut on the left, `lambda = 1`.
     fn bare(&self, l: f64, end: End) -> Result<Params, RealTubeError> {
         let (fs, ends) = (self.c0 / (l / self.n as f64), Some((End::Closed, end)));
@@ -515,12 +531,8 @@ impl RealTube {
                 self.c0,
             ),
             Shape::Cone => {
-                let neck = self.mouthpiece();
                 let radii: Vec<f64> = (0..=self.n)
-                    .map(|i| {
-                        let along = (i as f64 / self.n as f64 - neck).max(0.0) / (1.0 - neck);
-                        self.radius * (1.0 + (CONE_RATIO - 1.0) * along)
-                    })
+                    .map(|i| self.cone_radius(i as f64 / self.n as f64))
                     .collect();
                 Params::tapered(l, fs, &radii, ends, 0.0, 0.0, self.rho0, self.c0)
             }
@@ -547,6 +559,17 @@ impl RealTube {
         }
     }
 
+    /// A shut tone hole at `x` of a tube of length `l`: as wide for the tube there as anywhere, through a
+    /// wall that is the same all along.
+    fn hole_at(&self, l: f64, x: f64) -> ToneHole {
+        ToneHole {
+            x,
+            radius: HOLE_RATIO * self.radius_at(l, x),
+            height: HOLE_WALL * self.radius,
+            open: false,
+        }
+    }
+
     /// The same tube with its holes open or shut, from the closed end.
     pub fn fingered(&self, open: &[bool; HOLES]) -> RealTube {
         let mut tube = *self;
@@ -568,12 +591,17 @@ impl RealTube {
             let (f, _) = tube_resonance(&tube.at(l)?, 1).ok_or(RealTubeError::Overdamped)?;
             Ok(self.c0 / (4.0 * f))
         };
+        // A cone's air moves half a wavelength long, counted from the tip it lacks, where a cylinder's moves a
+        // quarter: a hole must go twice as far to be missed by as much.
+        let far = if self.shape == Shape::Cone { 2.0 } else { 1.0 };
+        let missing = match self.shape {
+            Shape::Cone => far * quarter(self)? - l,
+            _ => 0.0,
+        };
         let mut tube = *self;
-        tube.holes = Some(std::array::from_fn(|i| ToneHole {
-            x: l * 2f64.powf(-SCALE[HOLES - 1 - i] / 12.0) - 1.5 * self.radius,
-            radius: HOLE_RATIO * self.radius,
-            height: HOLE_WALL * self.radius,
-            open: false,
+        tube.holes = Some(std::array::from_fn(|i| {
+            let up = 2f64.powf(-SCALE[HOLES - 1 - i] / 12.0);
+            self.hole_at(l, (l + missing) * up - missing - 1.5 * self.radius)
         }));
         for _ in 0..60 {
             let lowest = quarter(&tube)? + reach[0];
@@ -584,7 +612,7 @@ impl RealTube {
                 miss[hole] = lowest * 2f64.powf(-up / 12.0) - reach[count + 1] - own;
             }
             for (hole, miss) in tube.holes.iter_mut().flatten().zip(miss) {
-                hole.x += miss;
+                *hole = self.hole_at(l, hole.x + far * miss);
             }
             if miss.iter().all(|m| m.abs() < 2e-6 * l) {
                 return Ok(tube);

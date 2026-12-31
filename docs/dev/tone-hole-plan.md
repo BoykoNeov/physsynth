@@ -1,7 +1,7 @@
 # Tone holes: open them and the note goes up
 
 Asked for by the human, 2026-12-29. The core is done, and so are six holes under
-the fingers on the reed page (§6).
+the fingers on the reed page (§6), on a cylinder or a cone (§10).
 
 ## 1. What a hole is
 
@@ -131,7 +131,7 @@ reed too gently blown to speak had a bar.
 
 ## 7. Next: the human's call
 
-- **Holes on the cone and the bell,** and on the bore page.
+- **Holes on the bell,** and on the bore page. (The cone's are done, §10.)
 - **A melody of one's own:** any fingerings, each with its length. The page has a slur, a trill and the scale (§9).
 
 ## 8. Fingers that move during a note
@@ -194,3 +194,39 @@ return; the travel time or the trill's rate ignored; a finger that moves at one 
 books, or with the wrong sign; the picture taken at the end; the spectrum of the whole run (it passed until the scale's
 last note had a bar); a note read into the next; short notes not played held; a held note let past 1 s. Building the
 tube with the last fingering changes nothing: the fingers are put right before the first step.
+
+## 10. Holes on the cone
+
+Asked for by the human, 2026-12-31. The scheme needed nothing: a hole already took the tube's radius where it is.
+
+**The ruler** is `physsynth_analysis::tone_hole::tapered_impedance`: Kirchhoff's equations marched along any profile, each
+hole the T it is in a cylinder as wide as the tube there. Against a cylinder's matrices 1e-7; against a spherical
+wave in a cone with next to no walls 4e-3 or better. A cone's slope under the hole itself is in neither model nor ruler.
+
+**The holes** are half as wide as the tube where they are, so on the page's cone the lowest is about twice the highest,
+through one wall all along (half the narrow end's radius). `RealTube::with_scale` places them as before.
+
+Measured with `cargo run --release -p physsynth-core --example cone_holes_probe`:
+
+- *Against the ruler,* 8 to 20 mm at the narrow end, 0.3 to 1.2 m, 0, 1, 3 and 6 open: the first peak within 0.41 cents.
+  The second is within 1.7 up to 6 open but for the widest for its length (8 mm at 0.3 m, 16 mm at 0.6 m), where past
+  the open holes' cutoff it is 10 cents off, or two peaks run into one. That is the inner length's growth again (§4).
+- *The reed* (2500 Hz, breath 0.4 to 0.7; N = 128): at breath 0.51 every note of the scale is the lowest register's from 12 to
+  20 mm. From 0.6 some notes jump an octave, not the lowest first: at 16 mm, 0.6 m it is re. On an 8 mm cone the reed pulls
+  by hundreds of cents.
+
+**On the page** `fingers` and `play` go with `shape: "cone"`; a bell is still refused. When a note of the scale jumps
+or is silent at the breath asked for, the page names it. `widths_mm` replaces `width_mm` in the payload.
+A cone too wide for its length (12 mm at 0.3 m, 20 mm at 0.6 m) is refused: the semitone's holes would overlap.
+
+**The placing took more rounds.** Moving a cone's hole changes how far the reed pulls its note, so a round can leave
+0.6 of the miss: 13 mm at 196 Hz was still 5 cents out after four, and is within 1.5 after eight, the limit now. A
+secant step was tried and overshot, by 24 cents beside a jump. An instrument takes 3 to 6 seconds.
+
+Bars: two in the ruler's module, two in core's `tests/tone_hole.rs`, four in the viewer's `tests/fingers.rs`, browser cases
+`reed_cone_holes` and `reed_cone_scale`.
+
+**Plants, each red (12):** every hole as wide as the narrow end's; a wall that thickens with the tube; a hole keeping its
+first width when moved; the bore's radius, the air between nodes and the mass beside taken from the closed end; the
+radius from the open one; one width in the payload; the lost notes unnamed, or the played ones named; a bell let
+through; four rounds. The step a hole is moved by is only the search's speed: halved, it finds the same holes.

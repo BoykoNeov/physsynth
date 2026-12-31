@@ -85,6 +85,7 @@ const PRESETS = [
     ["Clarinet trill", "model=reed&domain=radiating&controls=musical&fingers=xxxooo&play=trill&trill_rate=10&f0=146.83&audio_duration=1.5"],
     ["Clarinet with a bell", "model=reed&domain=radiating&controls=musical&shape=bell&f0=146.83&audio_duration=1"],
     ["Sax-like cone, low note", "model=reed&domain=radiating&controls=musical&shape=cone&width_mm=12&f0=146.83&audio_duration=1"],
+    ["Sax-like cone, a scale in one breath", "model=reed&domain=radiating&controls=musical&shape=cone&width_mm=12&fingers=xxxxxx&play=scale&f0=146.83&audio_duration=2"],
     ["Pop of a tube", "model=bore&domain=radiating&controls=musical&f0=146.83"],
   ]],
   ["Drums and metal", [

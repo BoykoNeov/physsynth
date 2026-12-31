@@ -324,6 +324,15 @@ const CASES: &[(&str, &str)] = &[
         "reed_holes_crossed",
         "model=reed&domain=radiating&losses=real&fingers=xxxoxx&L=0.5",
     ),
+    // The same on a cone.
+    (
+        "reed_cone_holes",
+        "model=reed&domain=radiating&controls=musical&shape=cone&fingers=xxxooo",
+    ),
+    (
+        "reed_cone_scale",
+        "model=reed&domain=radiating&controls=musical&shape=cone&fingers=xxxxxx&play=scale&audio_duration=2",
+    ),
     (
         "reed_bell",
         "model=reed&domain=radiating&controls=musical&shape=bell",

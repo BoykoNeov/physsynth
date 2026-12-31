@@ -763,8 +763,8 @@ function buildFingers() {
     $("finger-row").append(b);
   }
 }
-// Tone holes are the reed's cylinder's, with real losses.
-const canHaveHoles = () => modelSel.value === "reed" && realTube() && tubeShape() === "cylinder";
+// Tone holes are the reed's, on a cylinder or a cone with real losses.
+const canHaveHoles = () => modelSel.value === "reed" && realTube() && tubeShape() !== "bell";
 const fingering = () => (canHaveHoles() ? $("wind-fingers").value : "");
 const playing = () => (fingering() ? $("wind-play").value : "hold");
 function showFingers() {
@@ -3128,11 +3128,11 @@ function drawBore(idx) {
   const holes = payload && payload.meta && payload.meta.holes;
   if (holes) {
     const metre = (xR - xL) * holes.at[0] / holes.x[0];
-    const r = Math.max(4, 0.5 * holes.width_mm / 1000 * metre), y = midY - wall;
     // Fingers that move are drawn as high as they are in this frame.
     const up = holes.heights && holes.heights.slice(6 * idx, 6 * idx + 6);
     holes.at.forEach((at, i) => {
-      const x = xL + at * (xR - xL);
+      const x = xL + at * (xR - xL), y = midY - half(Math.round(at * (width - 1)));
+      const r = Math.max(4, 0.5 * holes.widths_mm[i] / 1000 * metre);
       g.strokeStyle = "#0e1116"; g.lineWidth = 5;
       g.beginPath(); g.moveTo(x - r, y); g.lineTo(x + r, y); g.stroke();
       const lift = up && up.length ? up[i] : holes.fingers[i] === "x" ? 0 : 1;

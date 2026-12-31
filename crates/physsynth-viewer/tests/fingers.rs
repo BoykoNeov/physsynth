@@ -134,10 +134,8 @@ fn a_fingering_the_page_does_not_have_is_refused() {
             "{why}"
         );
     }
-    for shape in ["cone", "bell"] {
-        let why = refusal(&reed(json!({"fingers": "xxxxxx", "shape": shape})));
-        assert!(why.contains("cylinder"), "{why}");
-    }
+    let why = refusal(&reed(json!({"fingers": "xxxxxx", "shape": "bell"})));
+    assert!(why.contains("with a bell"), "{why}");
     let flat = json!({"fingers": "xxxxxx", "controls": "physical"});
     assert!(refusal(&reed(flat)).contains("real losses"));
     let bore =
@@ -171,4 +169,103 @@ fn a_silent_reed_is_named_by_its_fingering() {
     println!("{own} {pitch}");
     // The reed pulls a note flat by tens of cents; the bare tube is seven semitones away.
     assert!((0..2).all(|i| f(&pitch[i]).abs() < 200.0), "{pitch}");
+}
+
+fn cone(overrides: Value) -> Value {
+    let mut p = reed(json!({"shape": "cone", "width_mm": 13.0}));
+    common::merge(&mut p, overrides);
+    p
+}
+
+/// The played scale on a cone, whose holes widen with it.
+#[test]
+fn a_cone_plays_the_scale_too() {
+    let mut widths = Vec::new();
+    for (n, step) in STEPS.iter().enumerate() {
+        let out = sim(&cone(json!({"fingers": lifted(n), "width_mm": 16.0})));
+        assert!(out.get("error").is_none(), "{}", out["error"]);
+        let holes = &out["meta"]["holes"];
+        let played = f(&holes["played"]);
+        assert_eq!(holes["played"], holes["scale_played"][n], "{n}");
+        let cents = 1200.0 * (played / 196.0).log2() - step;
+        println!("{n}: {played:.2} Hz, {cents:+.2} c");
+        assert!(cents.abs() < 1.2, "{n}: {cents}");
+        assert_eq!(out["meta"]["shape"]["jumped"], false);
+        assert_eq!(out["energy"]["balance"]["measured"]["pass"], true);
+        assert!(!holes["note"].as_str().unwrap().contains("does not play"));
+        widths = holes["widths_mm"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(f)
+            .collect();
+        // Half as wide as the outline the page draws there.
+        let outline = out["meta"]["shape"]["outline"].as_array().unwrap();
+        let (end, last) = (16.0 * 3.5, outline.len() - 1);
+        for (at, w) in holes["at"].as_array().unwrap().iter().zip(&widths) {
+            let here = f(at) * last as f64;
+            let (i, z) = (here as usize, here.fract());
+            let tube = end * ((1.0 - z) * f(&outline[i]) + z * f(&outline[i + 1]));
+            assert!((w / tube - 0.5).abs() < 2e-3, "{w} {tube}");
+        }
+    }
+    assert!(widths.windows(2).all(|w| w[1] > w[0]));
+}
+
+/// Blown harder the cone jumps an octave on some fingerings: it says on which.
+#[test]
+fn a_cone_blown_hard_says_which_notes_it_lost() {
+    let out = sim(&cone(json!({"fingers": "xxxxxo", "gamma": 0.8})));
+    let holes = &out["meta"]["holes"];
+    let played: Vec<bool> = (holes["scale_played"].as_array().unwrap().iter())
+        .map(|n| !n.is_null())
+        .collect();
+    println!("{} {}", holes["note"], holes["scale_played"]);
+    let names = ["do", "re", "mi", "fa", "sol", "la", "ti"];
+    let lost: Vec<&str> = (names.iter().zip(&played))
+        .filter(|(_, &p)| !p)
+        .map(|(n, _)| *n)
+        .collect();
+    assert!(played[0] && !played[1] && lost.len() < 5, "{lost:?}");
+    let note = holes["note"].as_str().unwrap();
+    assert!(note.ends_with(&format!("the low note of {}.", lost.join(", "))));
+    // An octave up, and the page's own warning is on.
+    let up = 1200.0 * (f(&holes["played"]) / f(&holes["own"])).log2();
+    assert!((1000.0..1300.0).contains(&up), "{up}");
+    assert_eq!(out["meta"]["shape"]["jumped"], true);
+}
+
+/// This cone's reed pulls its top note by more the higher the hole goes: four rounds leave it 5 cents out.
+#[test]
+fn a_cone_plays_the_scale_in_one_breath() {
+    let out = sim(&cone(
+        json!({"fingers": "xxxxxx", "play": "scale", "audio_duration": 2.0}),
+    ));
+    assert_eq!(out["energy"]["balance"]["measured"]["pass"], true);
+    let notes = out["meta"]["holes"]["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 7);
+    for (n, step) in notes.iter().zip(STEPS) {
+        let cents = 1200.0 * (f(&n["played"]) / 196.0).log2() - step;
+        println!("{cents:+.2} c");
+        assert!(cents.abs() < 2.0, "{cents}");
+    }
+}
+
+#[test]
+fn a_cone_of_a_given_length_has_a_scale_of_its_own() {
+    let ask = |fingers: &str| {
+        let p = json!({"controls": "physical", "losses": "real", "L": 0.7, "fingers": fingers,
+                       "audio_duration": 0.2});
+        f(&sim(&cone(p))["meta"]["holes"]["own"])
+    };
+    let low = ask("xxxxxx");
+    for n in [2, 6] {
+        let cents = 1200.0 * (ask(&lifted(n)) / low).log2();
+        assert!((cents - STEPS[n]).abs() < 0.05, "{cents}");
+    }
+    // Two holes of a wide cone, a semitone apart, would overlap.
+    let why = refusal(&cone(
+        json!({"fingers": "xxxxxx", "width_mm": 20.0, "f0": 260.0}),
+    ));
+    assert!(why.contains("run into each other"), "{why}");
 }
