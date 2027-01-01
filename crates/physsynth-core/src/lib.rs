@@ -107,6 +107,7 @@ pub mod engine;
 pub mod exciter;
 pub mod fmt;
 pub mod krylov;
+pub mod lay;
 pub mod mallet;
 pub mod membrane;
 pub mod membrane_tuning;

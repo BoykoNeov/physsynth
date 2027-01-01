@@ -25,7 +25,8 @@ use serde_json::{json, Value};
 
 use crate::py::{finite_list, int, num, repr_str, round_int};
 use crate::reed::{
-    mouthpiece_run, musical_tube, FarEnd, Musical, REED_LAMBDA, REED_SETTLE_FRAC, REED_SPEAK_GATE,
+    mouthpiece_run, musical_tube, Blown, FarEnd, Musical, REED_LAMBDA, REED_SETTLE_FRAC,
+    REED_SPEAK_GATE,
 };
 use crate::{fnum, wind, Refusal};
 
@@ -408,12 +409,7 @@ impl Played {
 }
 
 /// A tube's own first note with its fingering, and what the reed plays on it held for `secs` (Hz), if it does.
-fn held(
-    tube: &RealTube,
-    l: f64,
-    reed: (f64, f64, f64),
-    secs: f64,
-) -> Result<(f64, Option<f64>), Refusal> {
+fn held(tube: &RealTube, l: f64, reed: Blown, secs: f64) -> Result<(f64, Option<f64>), Refusal> {
     let own = own_note(tube, l)?;
     // The render's own count, so that it sounds what is heard here.
     let steps = round_int(secs * (tube.c0 / (REED_LAMBDA * (l / tube.n as f64))));
@@ -430,7 +426,7 @@ pub fn listen(
     tube: &RealTube,
     l: f64,
     made: Option<&Instrument>,
-    reed: (f64, f64, f64),
+    reed: Blown,
     (pickup, fs, p_closing): (&[f64], f64, f64),
 ) -> Result<Vec<Played>, Refusal> {
     let sample = |t: f64| ((t * fs).round() as usize).min(pickup.len());
@@ -523,8 +519,7 @@ pub struct Asked {
     pub f0: f64,
     /// The tube without its holes.
     pub tube: RealTube,
-    /// Breath, the reed's frequency and its Q.
-    pub reed: (f64, f64, f64),
+    pub reed: Blown,
     pub audio_dur: f64,
 }
 

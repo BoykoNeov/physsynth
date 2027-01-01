@@ -510,6 +510,14 @@
         <div class="slider" data-param="gamma"  data-min="0.05" data-max="1.0"  data-step="0.01" data-val="0.51" data-fixed="2"></div>
         <div class="slider" data-param="f_reed" data-min="1000" data-max="3500" data-step="50"   data-val="2500" data-unit="Hz"></div>
         <div class="slider" data-param="q_reed" data-min="1"    data-max="12"   data-step="0.5"  data-val="4"    data-fixed="1"></div>
+        <!-- What the reed shuts against (tone hole plan §13). -->
+        <label class="field">
+          <span>When it shuts</span>
+          <select id="reed-lay">
+            <option value="none">Simple — nothing stops it past shut</option>
+            <option value="wood">Real — it beats on the mouthpiece</option>
+          </select>
+        </label>
         <p class="hint" id="reed-hint"></p>
       </fieldset>
 

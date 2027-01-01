@@ -132,7 +132,7 @@ reed too gently blown to speak had a bar.
 ## 7. Next: the human's call
 
 - **Holes on the bell,** and on the bore page. (The cone's are done, §10.)
-- **The reed on its lay:** a tongued reed is pushed past shut, with nothing under it but its own spring (§12).
+- **The reed curling onto its lay** before it is shut, as a real one does (§13).
 
 ## 8. Fingers that move during a note
 
@@ -285,7 +285,7 @@ Measured:
 keeps it: 31 dB under the note on a 64-segment tube, at 22 kHz. The page's sound is filtered below that, and the page
 already warns when half the sample rate is in hearing.
 
-**Not modelled:** the lay the reed is pressed against, the tongue's own mass, and a breath that changes as the tongue works.
+**Not modelled:** the tongue's own mass, and a breath that changes as the tongue works.
 
 Bars: seven in core's `tests/tongue.rs`, six in the viewer's `tests/slurs.rs`, browser case `reed_tongued`.
 
@@ -297,3 +297,53 @@ out; the air not feeling the stiffer reed; the reed's last place undragged; the 
 note or a marked one slurred; a rest that ends early, is too short, or is forgotten at the end; a note said to last under the tongue;
 the tongue off the books or with the wrong sign; its time ignored; the picture taken at the finger; and the last note's
 level, beating or spectrum read on into the silence. Two passed until they had bars of their own: starting on the reed, and the silence.
+
+## 13. The lay
+
+The human's go-ahead, 2027-01-01. `physsynth_core::lay`, `reed::Params::with_lay(Lay { stiffness, exponent, loss })`.
+
+**The physics.** Once shut, the reed meets the mouthpiece: a spring that only pushes and a dashpot that grips as hard as the
+spring is squeezed, `F = K e^a (1 + c e')`, `e` being how far past shut it is (Hunt and Crossley). Without it a reed blown
+at 0.8 of its closing pressure went 0.25 mm past shut, on an opening of 0.4 mm.
+
+**The step.** The spring's force is its energy's change over the change of `e` from the last step to the next, as the mallet's is, so
+it never pulls and its work is exact at any stiffness. The tongue's way of stepping was not used: it drops what is left in the
+spring at parting, which is nothing much for a tongue and would be a loss every cycle for a beating reed. The dashpot's grip is
+taken where the reed is now, so it only adds damping. What is left is one equation in the reed's next place, always rising;
+solved by Newton inside a bracket, and then the old scalar solve runs once more with the force known, so the books are as tight
+as before. A reed clear of the lay has the old step to the bit.
+
+**The numbers.** The exponent 2 and the damping 2 s/m are those of Chatziioannou, Pàmies-Vilà and Hofmann (JASA Express Lett. 4,
+033201, 2024). **The stiffness is chosen, not measured:** 2e9 N/m². Theirs (1.97e6, in units that do not fit their equation as
+printed) goes with a contact that starts at an opening of 0.16 mm; this one starts at shut.
+
+**On the page** "When it shuts" is simple or real (`lay`: `none` or `wood`). Simple is the default and the old page to the bit. The
+musical controls tune the tube for the reed as chosen. Payload: `meta.lay` (`past_shut_um`, `push_N`, both of the settled last note),
+`budget.lay_frac`, and a `lay` channel in the energy book.
+
+Measured:
+
+| claim | measured |
+|---|---|
+| books: beating, tongued, fingers moving, `K` from 3e3 to 3e7 | 8e-14 of the breath |
+| the same at `K` = 1e9 N/m, a stone | 6e-11 |
+| a blow without loss: speed back; depth, against the closed form | 1e-6; 1e-4 |
+| a blow with loss: speed back; depth | 2e-4; 2e-4 |
+| blown past shut and pressed by the tongue: the springs balance | 6 digits |
+| the page's lay at 0.8 of the closing pressure: how far past shut | 0.015 mm, from 0.25 |
+| the note, for the reed turning back sooner | 16 cents up; 0.3 at 0.51 |
+| the same note on 64, 128 and 256 segments | within 0.3 cents |
+
+**The heat is small:** 1% of the breath, blown hard. The level hardly moves.
+
+**Not modelled:** the reed curls onto a real lay from its root, so it stiffens before it is shut and shuts narrower at its
+sides; here it is one lump, free until shut.
+
+Bars: five in core's `tests/lay.rs`, five in the viewer's, browser cases `reed_lay` and `reed_lay_tongued`.
+
+**Plants, each red (22).** *Core:* the dashpot out of the solve, halved, or without the exponent; its heat unbooked or
+booked from the wrong place; the spring's energy left out or taken at one step; its force too small, not felt by the air, pointwise,
+or taken where the reed would have gone; the solve deaf to the jet or to the reed's sweep; the last place taken for the one before; the
+midpoint used too widely; the lay at the wrong height. *Page:* the sweep or the tuning search without it; its heat off the
+books; on unasked; the push read on into a rest; the opening shown for the depth.
+Marking the reed as touched when it is not changes no bit.

@@ -80,10 +80,11 @@ const PRESETS = [
   ]],
   ["Winds", [
     ["Clarinet, low note", "model=reed&domain=radiating&controls=musical&f0=146.83&audio_duration=1"],
+    ["Clarinet blown hard, the reed beating on the mouthpiece", "model=reed&domain=radiating&controls=musical&gamma=0.85&lay=wood&f0=146.83&audio_duration=1"],
     ["Clarinet, six holes, playing sol", "model=reed&domain=radiating&controls=musical&fingers=xxoooo&f0=146.83&audio_duration=1"],
     ["Clarinet, a scale in one breath", "model=reed&domain=radiating&controls=musical&fingers=xxxxxx&play=scale&f0=146.83&audio_duration=2"],
     ["Clarinet, a melody", "model=reed&domain=radiating&controls=musical&fingers=xxxxxx&play=melody&melody=do+re+mi+do:2+re+mi+do+mi+fa+sol:2+mi+fa+sol:2&f0=146.83&audio_duration=5"],
-    ["Clarinet, a tongued melody", "model=reed&domain=radiating&controls=musical&fingers=xxxxxx&play=melody&melody=do+do+sol+sol+la+la+sol:2+fa+fa+mi+mi+re+re+do:2+-&f0=146.83&audio_duration=7.5"],
+    ["Clarinet, a tongued melody", "model=reed&domain=radiating&controls=musical&fingers=xxxxxx&play=melody&melody=do+do+sol+sol+la+la+sol:2+fa+fa+mi+mi+re+re+do:2+-&lay=wood&f0=146.83&audio_duration=7.5"],
     ["Clarinet trill", "model=reed&domain=radiating&controls=musical&fingers=xxxooo&play=trill&trill_rate=10&f0=146.83&audio_duration=1.5"],
     ["Clarinet with a bell", "model=reed&domain=radiating&controls=musical&shape=bell&f0=146.83&audio_duration=1"],
     ["Sax-like cone, low note", "model=reed&domain=radiating&controls=musical&shape=cone&width_mm=12&f0=146.83&audio_duration=1"],

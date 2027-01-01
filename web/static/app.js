@@ -1887,7 +1887,7 @@ if (domainSel) domainSel.addEventListener("change", () => {
   scheduleAuto();
 });
 // The control set and the plate's and the drum's selects re-gate the panel and re-render.
-for (const sel of [controlsSel, $("wind-losses"), $("wind-shape"), $("wind-fingers"), $("wind-play"), $("plate-material"), $("plate-set-by"), $("plate-grain"),
+for (const sel of [controlsSel, $("wind-losses"), $("wind-shape"), $("wind-fingers"), $("wind-play"), $("reed-lay"), $("plate-material"), $("plate-set-by"), $("plate-grain"),
                    $("drum-head"), $("drum-set-by"), $("drumroom-walls"), $("string-material"),
                    $("coupled-ring"), $("coupled-split"), $("coupled-detune"), $("coupled-sweep")]) {
   if (sel) sel.addEventListener("change", () => {
@@ -1961,6 +1961,7 @@ function gatherParams() {
     if (playing() !== "hold") p.play = playing();
     if (playing() === "melody") p.melody = $("wind-melody").value;
   }
+  if (modelSel.value === "reed") p.lay = $("reed-lay").value;
   for (const k in sliders) p[k] = +sliders[k].value * (scaleOf[k] || 1);
   if (nonlinearChk) p.nonlinear = nonlinearChk.checked;
   if (seedVelChk) p.seed_velocity = seedVelChk.checked;
@@ -3892,13 +3893,16 @@ function drawBalance() {
           : `moving fingers ${(100 * bud.fingers_frac).toFixed(3)}%  ·  `) +
         (bud.tongue_frac === undefined ? ""
           : `tongue ${(100 * bud.tongue_frac).toFixed(3)}%  ·  `) +
+        (bud.lay_frac === undefined ? ""
+          : `the lay ${(100 * bud.lay_frac).toFixed(1)}%  ·  `) +
         `stored ${(100 * bud.stored_frac).toFixed(1)}%`
       : "";
     out.textContent =
       `MEASURED balance · ΔE == mouth work − jet − lip damping` +
       `${b.channels && b.channels.walls ? " − walls" : ""}`
       + `${b.channels && b.channels.fingers ? " − fingers" : ""}`
-      + `${b.channels && b.channels.tongue ? " − tongue" : ""} · residual ` +
+      + `${b.channels && b.channels.tongue ? " − tongue" : ""}`
+      + `${b.channels && b.channels.lay ? " − lay" : ""} · residual ` +
       `${mb.residual.toExponential(2)}\n` +
       `tol ${mb.tol.toExponential(0)}  →  ${ok ? "PASS ✓" : "FAIL ✗"}  ·  ` +
       `drop the measured loss and it is ${mb.naive_residual.toExponential(2)} ` +
@@ -4670,6 +4674,12 @@ function drawReedSignature() {
       lines.push(
         `the reed beats shut ${bt.per_period}× per period, ${(100 * bt.duty).toFixed(0)}% duty ` +
         `(the duty is the primary number — a raw crossing count measures the chatter, not the slam)`);
+      const lay = payload.meta.lay;
+      if (lay) {
+        lines.push(
+          `it beats on the mouthpiece: ${(lay.past_shut_um / 1000).toFixed(3)} mm past shut at most, pushed back with up to `
+          + `${lay.push_N.toFixed(2)} N`);
+      }
     }
     if (sp.far_field) {
       lines.push(
@@ -7007,7 +7017,7 @@ function applyUrlParams(q) {
   if (c && controlsSel && [...controlsSel.options].some((o) => o.value === c)) controlsSel.value = c;
   for (const [key, id] of [["material", "plate-material"], ["set_by", setBySelId()],
                            ["grain", "plate-grain"], ["head", "drum-head"],
-                           ["losses", "wind-losses"], ["shape", "wind-shape"], ["fingers", "wind-fingers"], ["play", "wind-play"],
+                           ["losses", "wind-losses"], ["shape", "wind-shape"], ["fingers", "wind-fingers"], ["play", "wind-play"], ["lay", "reed-lay"],
                            ["walls", "drumroom-walls"], ["string_material", "string-material"],
                            ["split", "coupled-split"], ["detune_tuning", "coupled-detune"],
                            ["sweep_grid", "coupled-sweep"]]) {
@@ -7040,7 +7050,7 @@ function applyUrlSliders(q) {
     if (TEXTS.some(([k]) => k === key)) return;
     // The plate's selects, set by applyUrlParams; a value no option carries is reported, not
     // swallowed (the rule above, for a select).
-    const selId = { controls: "controls", losses: "wind-losses", shape: "wind-shape", fingers: "wind-fingers", play: "wind-play", material: "plate-material", set_by: setBySelId(),
+    const selId = { controls: "controls", losses: "wind-losses", shape: "wind-shape", fingers: "wind-fingers", play: "wind-play", lay: "reed-lay", material: "plate-material", set_by: setBySelId(),
                     grain: "plate-grain", head: "drum-head", walls: "drumroom-walls",
                     string_material: "string-material", split: "coupled-split",
                     detune_tuning: "coupled-detune", sweep_grid: "coupled-sweep" }[key];
@@ -7075,7 +7085,7 @@ function applyUrlSliders(q) {
 }
 
 // The page's other controls and what index.html opens them at, by request key.
-const SELECTS = [["losses", "wind-losses"], ["shape", "wind-shape"], ["fingers", "wind-fingers"], ["play", "wind-play"],
+const SELECTS = [["losses", "wind-losses"], ["shape", "wind-shape"], ["fingers", "wind-fingers"], ["play", "wind-play"], ["lay", "reed-lay"],
                            ["material", "plate-material"], ["grain", "plate-grain"], ["head", "drum-head"],
                  ["walls", "drumroom-walls"], ["string_material", "string-material"],
                  ["split", "coupled-split"], ["detune_tuning", "coupled-detune"],

@@ -152,6 +152,7 @@
 //! plausible.
 
 use crate::bore::{self, Bore};
+use crate::lay::{self, Lay, LayError};
 use crate::pyfloat::scalar_pow;
 use crate::root::{self, RootError};
 use crate::tongue::{self, Tongue, TongueError};
@@ -261,7 +262,7 @@ pub struct Params {
     /// Effective channel width `w` (m) for the Bernoulli jet `U_B = w H^+ ...`.
     pub width: f64,
     /// Reed rest opening (m): the channel height at `y = 0` (no blowing). The reed beats shut when
-    /// `H0 + y <= 0` (a hard flow clamp; the true contact *force* is deferred, HANDOFF §12).
+    /// `H0 + y <= 0`: no flow, and what it meets there is [`Params::lay`].
     pub h0: f64,
     /// Air density, taken from the bore.
     pub rho: f64,
@@ -293,6 +294,8 @@ pub struct Params {
     pub d: f64,
     /// The player's tongue, if there is one ([`Params::with_tongue`]).
     pub tongue: Option<Tongue>,
+    /// What the reed shuts against, if anything ([`Params::with_lay`]).
+    pub lay: Option<Lay>,
 }
 
 impl Params {
@@ -378,6 +381,7 @@ impl Params {
             c_reed,
             d,
             tongue: None,
+            lay: None,
         })
     }
 
@@ -386,6 +390,18 @@ impl Params {
         tongue.check()?;
         self.tongue = Some(tongue);
         Ok(self)
+    }
+
+    /// The reed with a lay under it, which it meets when it shuts.
+    pub fn with_lay(mut self, lay: Lay) -> Result<Params, LayError> {
+        lay.check()?;
+        self.lay = Some(lay);
+        Ok(self)
+    }
+
+    /// How far past shut (m) a reed at `y` is; negative while it is open.
+    fn past_shut(&self, y: f64) -> f64 {
+        -(self.h0 + y)
     }
 
     /// The step's coefficients while something drags on the reed with `drag` (N s/m) against its velocity.
@@ -442,6 +458,8 @@ pub struct State {
     pub n: usize,
     /// The tongue, when [`Params::tongue`] is one.
     pub tongue: tongue::State,
+    /// The lay, when [`Params::lay`] is one.
+    pub lay: lay::State,
 }
 
 impl State {
@@ -462,6 +480,7 @@ impl State {
             fallbacks: 0,
             n: 0,
             tongue: tongue::State::default(),
+            lay: lay::State::default(),
         }
     }
 
@@ -481,6 +500,13 @@ impl State {
         // `0.5*Mr*ydb*ydb + 0.5*Mr*wr*wr*(y*y_prev)`, each chain left to right.
         ((0.5 * p.mr) * y_dot_back) * y_dot_back
             + (((0.5 * p.mr) * p.wr) * p.wr) * (self.y * self.y_prev)
+    }
+
+    /// What the lay's spring holds (J): the mean of the two steps, as its force spans two.
+    pub fn lay_energy(&self, p: &Params) -> f64 {
+        p.lay.map_or(0.0, |l| {
+            0.5 * (l.potential(p.past_shut(self.y)) + l.potential(p.past_shut(self.y_prev)))
+        })
     }
 
     /// Dimensionless blowing pressure `gamma = p_mouth / p_closing` — the clarinet control. The
@@ -618,27 +644,47 @@ pub fn inject(
 ) -> Result<(), BracketFailure> {
     let p_rigid = p_next[0];
     let opening = s.reed_opening(p);
-    // A tongue on the reed changes the coefficients, and its own place adds a force.
-    let (mut dragged, mut pushed) = (None, 0.0);
+    // A tongue or a lay on the reed changes the coefficients, and the tongue's own place adds a force.
+    let (mut drag, mut known, mut touched) = (0.0, 0.0, false);
     if let Some(t) = &p.tongue {
         if s.tongue.meet(s.y) {
-            let with = p.dragged(t.drag(p.k));
-            pushed = (p.k * p.k / p.mr) * s.tongue.known_force(t, p.k) / with.den;
-            dragged = Some(with);
+            drag = t.drag(p.k);
+            known = s.tongue.known_force(t, p.k);
+            touched = true;
         }
     }
+    if let Some(l) = &p.lay {
+        let grip = l.drag(p.past_shut(s.y));
+        drag += grip;
+        touched |= grip > 0.0;
+    }
+    let dragged = touched.then(|| p.dragged(drag));
     let p = dragged.as_ref().unwrap_or(p);
 
     // `y_hist` is the dp-independent part of `y^{n+1}`; `yd_hist` its part of `y' = (y+ - y-)/2k`.
     let mut y_hist = ((p.cy_n * s.y) + (p.cy_prev * s.y_prev)) - (p.c_reed * s.p_mouth);
     if dragged.is_some() {
-        y_hist += pushed;
+        y_hist += (p.k * p.k / p.mr) * known / p.den;
     }
-    let yd_hist = (y_hist - s.y_prev) / (2.0 * p.k);
+    let mut yd_hist = (y_hist - s.y_prev) / (2.0 * p.k);
     // `C_const` collects everything known: the node balance minus the reed-sweep history term.
-    let c_const = (p_rigid + p_old) - ((p.p_pref0 * p.sr) * yd_hist);
+    let mut c_const = (p_rigid + p_old) - ((p.p_pref0 * p.sr) * yd_hist);
 
-    let (dp, used_fallback) = solve_dp(opening, c_const, s.dp, s.p_mouth, s.n, p)?;
+    let (mut dp, mut used_fallback) = solve_dp(opening, c_const, s.dp, s.p_mouth, s.n, p)?;
+    if let Some(l) = &p.lay {
+        // Where the reed would go with nothing in its way. If that is clear of the lay, that is where it goes.
+        let free = y_hist + p.c_reed * (s.p_mouth - dp);
+        s.lay.force = solve_lay(l, free, y_hist, p_rigid + p_old, opening, p, s);
+        if s.lay.force > 0.0 {
+            // With the force known the step is the old one again, solved as tightly.
+            y_hist += p.c_reed / p.sr * s.lay.force;
+            yd_hist = (y_hist - s.y_prev) / (2.0 * p.k);
+            c_const = (p_rigid + p_old) - ((p.p_pref0 * p.sr) * yd_hist);
+            let (found, fell) = solve_dp(opening, c_const, dp, s.p_mouth, s.n, p)?;
+            dp = found;
+            used_fallback |= fell;
+        }
+    }
     let p_bar = s.p_mouth - dp;
     p_next[0] = 2.0 * p_bar - p_old;
 
@@ -656,12 +702,75 @@ pub fn inject(
     Ok(())
 }
 
+/// The lay's push (N) over the coming step, given that the reed would go to `free` without it. `node` is the mouthpiece
+/// node's pressure before the reed's flow, now and next.
+///
+/// Solved for the reed's next place `y`: the lay's force follows from `y`, the pressure from both, and the flow into
+/// the node from that. What is left over in the node rises with `y`, and is zero somewhere between
+/// `free` and where the lay's push there would put it.
+fn solve_lay(
+    l: &Lay,
+    free: f64,
+    y_hist: f64,
+    node: f64,
+    opening: f64,
+    p: &Params,
+    s: &State,
+) -> f64 {
+    let before = p.past_shut(s.y_prev);
+    let push = |y: f64| l.push(p.past_shut(y), before);
+    let give = p.c_reed / p.sr;
+    let most = push(free).0;
+    if most <= 0.0 {
+        return 0.0;
+    }
+    let left = |y: f64| {
+        let (force, grows) = push(y);
+        let p_bar = (y - y_hist - give * force) / p.c_reed;
+        let dp = s.p_mouth - p_bar;
+        let jet = bernoulli_flow(dp, opening, p.width, p.rho);
+        let sweep = p.sr * (y - s.y_prev) / (2.0 * p.k);
+        let jet_slope = 0.5 * jet.abs() / dp.abs().max(1e-30);
+        (
+            2.0 * p_bar - node - p.p_pref0 * (jet - sweep),
+            (1.0 + give * grows) / p.c_reed * (2.0 + p.p_pref0 * jet_slope)
+                + p.p_pref0 * p.sr / (2.0 * p.k),
+        )
+    };
+    let (mut lo, mut hi) = (free, free + give * most);
+    let mut y = lo;
+    for _ in 0..200 {
+        let (r, slope) = left(y);
+        if r < 0.0 {
+            lo = y;
+        } else {
+            hi = y;
+        }
+        // Newton's step, or the middle when that leaves the bracket.
+        let to = y - r / slope;
+        let to = if to > lo && to < hi {
+            to
+        } else {
+            0.5 * (lo + hi)
+        };
+        let moved = (to - y).abs();
+        y = to;
+        if moved <= 2.0 * f64::EPSILON * y.abs() || hi - lo <= 2.0 * f64::EPSILON * y.abs() {
+            break;
+        }
+    }
+    push(y).0
+}
+
 /// Commit the reed leapfrog and book the energy channels, from the post-solve values.
 ///
 /// The balance `E - E0 = mouth_work - jet_loss - reed_damp_work` is exact up to
 /// `k p_bar R / p_pref0` — **linear in the scalar residual** — so it both requires and verifies a
 /// converged solve each step.
 pub fn commit(p: &Params, s: &mut State) {
+    if let Some(l) = &p.lay {
+        s.lay.loss += p.k * l.drag(p.past_shut(s.y)) * s.reed_velocity * s.reed_velocity;
+    }
     s.y_prev = s.y;
     s.y = s.y_new;
 
@@ -776,12 +885,15 @@ impl ReedBore {
         Ok(())
     }
 
-    /// Total stored energy `E_bore + E_reed` (J), and what the tongue's spring holds — the quantity the balance identity tracks.
+    /// Total stored energy `E_bore + E_reed` (J), and what the springs of the tongue and the lay hold — the quantity the balance identity tracks.
     ///
     /// **Not** conserved: the mouth is active. Assert
     /// `E^n - E^0 == mouth_work - jet_loss - reed_damp_work`, not conservation.
     pub fn energy(&self) -> f64 {
-        self.bore.energy() + self.s.reed_energy(&self.p) + self.s.tongue.energy()
+        self.bore.energy()
+            + self.s.reed_energy(&self.p)
+            + self.s.tongue.energy()
+            + self.s.lay_energy(&self.p)
     }
 
     /// Pressure at the mouthpiece node `p0` (Pa) — the natural playing signal.
@@ -793,11 +905,12 @@ impl ReedBore {
     ///
     /// The exciter money test. `energy()` already carries the bore's `radiated_energy`, so a
     /// radiating bell needs no extra term, and real walls and moving fingers book their own
-    /// ([`Bore::wall_loss`], [`Bore::finger_work`]), as the tongue does ([`tongue::State`]) — but
+    /// ([`Bore::wall_loss`], [`Bore::finger_work`]), as the tongue and the lay do ([`tongue::State`], [`lay::State`]) — but
     /// the flat `sigma` is booked nowhere, so this only closes for `sigma = 0`.
     pub fn balance_error(&self, e0: f64) -> f64 {
         (self.energy() + self.bore.wall_loss() - self.bore.finger_work() + self.s.tongue.loss
             - self.s.tongue.work
+            + self.s.lay.loss
             - e0)
             - (self.s.mouth_work - self.s.jet_loss - self.s.reed_damp_work)
     }

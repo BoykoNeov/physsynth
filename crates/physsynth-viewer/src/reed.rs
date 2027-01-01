@@ -17,6 +17,7 @@ use std::f64::consts::PI;
 use physsynth_analysis::spectrum;
 use physsynth_core::bore::{self as bore, Bore, End};
 use physsynth_core::fmt::{py_exp, py_float};
+use physsynth_core::lay::Lay;
 use physsynth_core::pyfloat::scalar_pow;
 use physsynth_core::reed::{self as reed, ReedBore};
 use physsynth_core::wind_tuning::{
@@ -79,6 +80,26 @@ pub const REED_PITCH_FREEDS: [f64; 2] = [2000.0, 3000.0];
 /// The musical pitch's default: D3, as on the bore — the agent's call (wind mapping plan §3).
 pub const REED_F0_DEFAULT: f64 = 146.83;
 
+/// The mouthpiece's lay. Its exponent and damping are those of Chatziioannou, Pàmies-Vilà and Hofmann (2024, JASA
+/// Express Lett. 4, 033201); theirs touches the reed before it is shut, so the stiffness here is chosen, not theirs: a
+/// reed blown hard goes some hundredths of a millimetre past shut.
+pub const LAY: Lay = Lay {
+    stiffness: 2e9,
+    exponent: 2.0,
+    loss: 2.0,
+};
+
+/// A reed and how it is blown.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Blown {
+    /// The breath over the closing pressure.
+    pub gamma: f64,
+    pub f_reed: f64,
+    pub q_reed: f64,
+    /// Whether it beats on [`LAY`], or goes on past shut.
+    pub lay: bool,
+}
+
 /// What the musical controls found (wind mapping plan §6).
 #[derive(Debug, Clone, Copy)]
 pub struct Musical {
@@ -93,9 +114,7 @@ pub struct Info {
     pub fs: f64,
     pub lam: f64,
     pub z0: f64,
-    pub gamma: f64,
-    pub f_reed: f64,
-    pub q_reed: f64,
+    pub reed: Blown,
     pub p_mouth: f64,
     pub p_closing: f64,
     pub h0: f64,
@@ -176,11 +195,17 @@ fn make_bore(l: f64, fs: f64, n: usize, far_end: FarEnd) -> Result<Bore, Refusal
 }
 
 /// `_reed_at_gamma`: a `ReedBore` blown at `gamma`, `p_mouth` derived from its own `p_closing`.
-fn reed_at_gamma(bore: Bore, gamma: f64, f_reed: f64, q_reed: f64) -> Result<ReedBore, Refusal> {
+fn reed_at_gamma(bore: Bore, reed: Blown) -> Result<ReedBore, Refusal> {
+    let Blown {
+        gamma,
+        f_reed,
+        q_reed,
+        lay,
+    } = reed;
     let (mu, h0) = (0.03, 4.0e-4);
     let p_closing = mu * scalar_pow(2.0 * PI * f_reed, 2.0) * h0;
     // `ReedBore`'s own defaults: Sr = 1.5e-4, width = 1.5e-2, newton_maxiter = 60.
-    let params = reed::Params::new(
+    let mut params = reed::Params::new(
         bore.params(),
         f_reed,
         q_reed,
@@ -208,6 +233,10 @@ fn reed_at_gamma(bore: Bore, gamma: f64, f_reed: f64, q_reed: f64) -> Result<Ree
         }
         e => construction(e),
     })?;
+    if lay {
+        let on = params.with_lay(LAY);
+        params = on.map_err(|e| Refusal::Construction(e.to_string()))?;
+    }
     Ok(ReedBore::new(params, bore, gamma * p_closing))
 }
 
@@ -222,11 +251,11 @@ pub fn mouthpiece_run(
     l: f64,
     n: usize,
     far_end: FarEnd,
-    reed: (f64, f64, f64),
+    reed: Blown,
     steps: usize,
 ) -> Result<(Vec<f64>, f64, f64), Refusal> {
     let fs = C0_AIR / (REED_LAMBDA * (l / n as f64));
-    let mut rb = reed_at_gamma(make_bore(l, fs, n, far_end)?, reed.0, reed.1, reed.2)?;
+    let mut rb = reed_at_gamma(make_bore(l, fs, n, far_end)?, reed)?;
     let mut sig = Vec::with_capacity(steps);
     for _ in 0..steps {
         rb.step().map_err(|e| Refusal::Internal(format!("{e:?}")))?;
@@ -260,7 +289,7 @@ pub fn musical_tube(
     f0: f64,
     n: usize,
     far_end: FarEnd,
-    reed: (f64, f64, f64),
+    reed: Blown,
     audio_dur: f64,
     holes: Option<(&[f64; 7], Option<f64>)>,
 ) -> Result<Musical, Refusal> {
@@ -492,6 +521,22 @@ fn build(p: &Value, audio_dur: f64) -> Result<(ReedBore, Info), Refusal> {
     let gamma = fnum(p, "gamma", 0.51)?;
     let f_reed = fnum(p, "f_reed", 2500.0)?;
     let q_reed = fnum(p, "q_reed", 4.0)?;
+    let lay = match p.get("lay").map(py_str).as_deref() {
+        None | Some("none") => false,
+        Some("wood") => true,
+        Some(other) => {
+            return Err(Refusal::Param(format!(
+                "lay must be 'none' or 'wood', got {}.",
+                repr_str(other)
+            )))
+        }
+    };
+    let reed = Blown {
+        gamma,
+        f_reed,
+        q_reed,
+        lay,
+    };
     let ratio_exp = fnum(p, "bell_ratio_exp", -2.6)?;
     let domain = p
         .get("domain")
@@ -543,7 +588,6 @@ fn build(p: &Value, audio_dur: f64) -> Result<(ReedBore, Info), Refusal> {
     }
     let (mut musical, mut instrument) = (None, None);
     if let (true, Some(tube)) = (crate::bore::is_musical(p), real) {
-        let reed = (gamma, f_reed, q_reed);
         let f0 = fnum(p, "f0", REED_F0_DEFAULT)?;
         let m = if let Some(open) = &fingering {
             let made = fingers::instrument(&Asked {
@@ -594,7 +638,7 @@ fn build(p: &Value, audio_dur: f64) -> Result<(ReedBore, Info), Refusal> {
         _ => make_bore(l, fs, n, far_end)?,
     };
     let lam = bore.params().lam;
-    let mut rb = reed_at_gamma(bore, gamma, f_reed, q_reed)?;
+    let mut rb = reed_at_gamma(bore, reed)?;
     if moves.as_ref().is_some_and(|m| !m.tongue.is_empty()) {
         let p = rb.params().clone().with_tongue(fingers::TONGUE);
         let p = p.map_err(|e| Refusal::Construction(e.to_string()))?;
@@ -606,9 +650,7 @@ fn build(p: &Value, audio_dur: f64) -> Result<(ReedBore, Info), Refusal> {
         fs,
         lam,
         z0,
-        gamma,
-        f_reed,
-        q_reed,
+        reed,
         p_mouth: rb.state().p_mouth,
         p_closing: rb.params().p_closing,
         h0: rb.params().h0,
@@ -637,6 +679,10 @@ struct Run {
     pickup: Vec<f64>,
     far: Vec<f64>,
     opening: Vec<f64>,
+    /// How far past shut it is (m), 0 while open; what the lay pushes back with (N); and the heat in the lay (J).
+    past: Vec<f64>,
+    push: Vec<f64>,
+    lay: Vec<f64>,
     env: Vec<f64>,
     frames: Vec<Vec<f64>>,
     frame_steps: Vec<usize>,
@@ -665,6 +711,9 @@ fn run(
         pickup: Vec::with_capacity(n_steps + 1),
         far: Vec::with_capacity(n_steps + 1),
         opening: Vec::with_capacity(n_steps + 1),
+        past: Vec::with_capacity(n_steps + 1),
+        push: Vec::with_capacity(n_steps + 1),
+        lay: Vec::with_capacity(n_steps + 1),
         env: vec![0.0; width],
         frames: Vec::new(),
         frame_steps: Vec::new(),
@@ -684,6 +733,9 @@ fn run(
         r.pickup.push(rb.mouthpiece_pressure());
         r.far.push(rb.bore().radiated_pressure());
         r.opening.push(s.reed_opening(rb.params()));
+        r.past.push((-(rb.params().h0 + s.y)).max(0.0));
+        r.push.push(s.lay.force);
+        r.lay.push(s.lay.loss);
         if frames_at.contains(&i) {
             for (e, p) in r.env.iter_mut().zip(rb.bore().p()) {
                 // `np.maximum`: NaN-propagating.
@@ -751,11 +803,18 @@ fn sweep_block(info: &Info) -> Result<Value, Refusal> {
     let fs = C0_AIR / (info.l / REED_SWEEP_N as f64);
     let fresh = |gamma: f64, fr: f64| -> Result<ReedBore, Refusal> {
         let b = make_bore(info.l, fs, REED_SWEEP_N, info.far_end)?;
-        reed_at_gamma(b, gamma, fr, info.q_reed)
+        reed_at_gamma(
+            b,
+            Blown {
+                gamma,
+                f_reed: fr,
+                ..info.reed
+            },
+        )
     };
     let mut levels = Vec::with_capacity(REED_SWEEP_GAMMAS.len());
     for g in REED_SWEEP_GAMMAS {
-        let mut rb = fresh(g, info.f_reed)?;
+        let mut rb = fresh(g, info.reed.f_reed)?;
         levels.push(ac_level(&mut rb, REED_SWEEP_SECS)?);
     }
     let speaks: Vec<bool> = levels.iter().map(|&v| v > REED_SPEAK_GATE).collect();
@@ -1034,14 +1093,7 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     let notes = match (&info.moves, info.real()) {
         (Some(moves), Some(tube)) => {
             let heard = (&r.pickup[1..], fs, info.p_closing);
-            fingers::listen(
-                moves,
-                tube,
-                l,
-                info.instrument.as_ref(),
-                (info.gamma, info.f_reed, info.q_reed),
-                heard,
-            )?
+            fingers::listen(moves, tube, l, info.instrument.as_ref(), info.reed, heard)?
         }
         _ => Vec::new(),
     };
@@ -1099,6 +1151,9 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
     }
     if rb.params().tongue.is_some() {
         losses.push(("tongue", &r.tongue[..]));
+    }
+    if rb.params().lay.is_some() {
+        losses.push(("lay", &r.lay[..]));
     }
     let energy = energy_block(
         &time,
@@ -1186,12 +1241,12 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
             "radiating": info.radiating,
             "r_ratio": if info.bell() { num(info.ratio) } else { Value::Null },
             "Z0": num(info.z0),
-            "gamma": num(round_nd(info.gamma, 4)),
+            "gamma": num(round_nd(info.reed.gamma, 4)),
             "p_mouth": num(round_nd(info.p_mouth, 2)),
             "p_closing": num(round_nd(info.p_closing, 2)),
             "H0": num(info.h0),
-            "f_reed": num(round_nd(info.f_reed, 1)),
-            "q_reed": num(round_nd(info.q_reed, 3)),
+            "f_reed": num(round_nd(info.reed.f_reed, 1)),
+            "q_reed": num(round_nd(info.reed.q_reed, 3)),
             "transit": num(round_nd(l / C0_AIR, 8)),
             "frames_per_transit": num(round_nd((fs * l / C0_AIR) / anim_stride as f64, 2)),
             "fallbacks": int(rb.state().fallbacks as i64),
@@ -1235,6 +1290,14 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
             shape["jumped"] = json!(spoke && 1200.0 * (anchor / f1).log2() > REGISTER_CENTS);
             out["meta"]["shape"] = shape;
         }
+    }
+    if rb.params().lay.is_some() {
+        out["meta"]["budget"]["lay_frac"] = num(round_nd(last(&r.lay) / breath, 4));
+        // Of the settled note, like the duty.
+        out["meta"]["lay"] = json!({
+            "past_shut_um": num(round_nd(1e6 * max_abs(&r.past[tail0..to]), 2)),
+            "push_N": num(round_nd(max_abs(&r.push[tail0..to]), 3)),
+        });
     }
     if let Some(t) = tuning {
         out["tuning"] = t?;
