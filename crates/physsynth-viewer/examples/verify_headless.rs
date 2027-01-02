@@ -328,15 +328,19 @@ const CASES: &[(&str, &str)] = &[
         "model=reed&domain=radiating&controls=musical&fingers=xxxxxx&play=melody&melody=do%20do%20-%20%27sol\
          &tongue_ms=50&animation_window=0.1&audio_duration=2",
     ),
-    // The lay (§13): blown hard, and under the tongue.
+    // The lay (§13), the page's default: blown hard, under the tongue, and switched off.
     (
         "reed_lay",
-        "model=reed&domain=radiating&controls=musical&gamma=0.85&lay=wood",
+        "model=reed&domain=radiating&controls=musical&gamma=0.85",
     ),
     (
         "reed_lay_tongued",
         "model=reed&domain=radiating&controls=musical&fingers=xxxxxx&play=melody&melody=do%20do%20sol\
-         &lay=wood&audio_duration=1.5",
+         &audio_duration=1.5",
+    ),
+    (
+        "reed_no_lay",
+        "model=reed&domain=radiating&controls=musical&gamma=0.85&lay=none",
     ),
     (
         "reed_trill",

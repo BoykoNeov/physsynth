@@ -317,7 +317,9 @@ as before. A reed clear of the lay has the old step to the bit.
 033201, 2024). **The stiffness is chosen, not measured:** 2e9 N/m². Theirs (1.97e6, in units that do not fit their equation as
 printed) goes with a contact that starts at an opening of 0.16 mm; this one starts at shut.
 
-**On the page** "When it shuts" is simple or real (`lay`: `none` or `wood`). Simple is the default and the old page to the bit. The
+**On the page** "When it shuts" is simple or real (`lay`: `none` or `wood`). Real is the page's default (the
+human's call, 2027-01-02); simple is the old page to the bit, and what a request naming no `lay` still gets, as the frozen payloads
+do. An old link that names none opens on the real one. The
 musical controls tune the tube for the reed as chosen. Payload: `meta.lay` (`past_shut_um`, `push_N`, both of the settled last note),
 `budget.lay_frac`, and a `lay` channel in the energy book.
 
@@ -339,7 +341,7 @@ Measured:
 **Not modelled:** the reed curls onto a real lay from its root, so it stiffens before it is shut and shuts narrower at its
 sides; here it is one lump, free until shut.
 
-Bars: five in core's `tests/lay.rs`, five in the viewer's, browser cases `reed_lay` and `reed_lay_tongued`.
+Bars: five in core's `tests/lay.rs`, six in the viewer's, browser cases `reed_lay`, `reed_lay_tongued` and `reed_no_lay`.
 
 **Plants, each red (22).** *Core:* the dashpot out of the solve, halved, or without the exponent; its heat unbooked or
 booked from the wrong place; the spring's energy left out or taken at one step; its force too small, not felt by the air, pointwise,

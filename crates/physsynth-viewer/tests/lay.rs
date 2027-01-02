@@ -110,3 +110,16 @@ fn a_lay_of_nothing_known_is_refused() {
     assert_eq!(out["error"]["kind"], "param");
     assert!(out["error"]["message"].as_str().unwrap().contains("glass"));
 }
+
+/// The page opens every select on its first option; a request that names no lay is still the old one.
+#[test]
+fn the_page_opens_on_the_real_lay() {
+    let html = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../web/static/index.html"
+    ))
+    .expect("the front-end's index.html");
+    let select = html.split("id=\"reed-lay\">").nth(1).expect("the select");
+    let first = select.split("value=\"").nth(1).unwrap();
+    assert_eq!(first.split('"').next(), Some("wood"));
+}
