@@ -71,12 +71,13 @@ fn a_reed_that_stays_open_does_not_hear_it() {
 fn the_tube_is_tuned_for_the_reed_on_its_lay() {
     let tuned =
         |lay: &str| run(json!({"controls": "musical", "f0": 196.0, "lay": lay}))["tuning"].clone();
-    let (without, with) = (tuned("none"), tuned("wood"));
-    for t in [&without, &with] {
+    let (without, with, curled) = (tuned("none"), tuned("wood"), tuned("curl"));
+    for t in [&without, &with, &curled] {
         assert!(cents(f(&t["render_played"]), 196.0).abs() < 0.2, "{t}");
         assert_eq!(t["render_played"], t["played"]);
     }
     assert!(f(&with["L"]) > 1.002 * f(&without["L"]));
+    assert_ne!(with["L"], curled["L"]);
 }
 
 /// With holes too, whose instrument is remembered: asked for with the lay and without, they are two.
@@ -88,9 +89,10 @@ fn a_tongued_reed_is_pressed_onto_it() {
                        "melody": "do do -", "audio_duration": 1.2, "lay": lay}),
         )
     };
-    let (without, with) = (play("none"), play("wood"));
+    let (without, with, curled) = (play("none"), play("wood"), play("curl"));
     assert_ne!(without["tuning"]["L"], with["tuning"]["L"]);
-    for out in [&without, &with] {
+    assert_ne!(curled["tuning"]["L"], with["tuning"]["L"]);
+    for out in [&without, &with, &curled] {
         assert!(f(&out["energy"]["balance"]["measured"]["residual"]) < 1e-10);
         for note in out["meta"]["holes"]["notes"].as_array().unwrap() {
             assert!(cents(f(&note["played"]), 196.0).abs() < 1.0, "{note}");
@@ -102,6 +104,33 @@ fn a_tongued_reed_is_pressed_onto_it() {
     let held = f(&alone["meta"]["lay"]["push_N"]);
     println!("push {push}, held {held}");
     assert!((push / held - 1.0).abs() < 0.1);
+}
+
+/// Blown moderately the reed that curls never quite shuts, where the one that does not beats (§14).
+#[test]
+fn a_reed_that_curls_is_slower_to_shut() {
+    let play = |lay: &str, gamma: f64| run(json!({"lay": lay, "gamma": gamma, "f_reed": 2500.0}));
+    let (flat, curled) = (play("wood", 0.55), play("curl", 0.55));
+    let duty = |v: &Value| f(&v["meta"]["beating"]["duty"]);
+    println!("shut {} and {}", duty(&flat), duty(&curled));
+    assert!(duty(&flat) > 0.2 && duty(&curled) == 0.0);
+    assert!(flat["meta"]["lay"].get("curl").is_none());
+    let curl = &curled["meta"]["lay"]["curl"];
+    assert_eq!((f(&curl["from_mm"]), f(&curl["shuts_at"])), (0.16, 1.4));
+    assert!(f(&curl["time"]) > 0.3 && f(&curl["time"]) < 0.7, "{curl}");
+    // Stiffer, it plays a little higher, and not as loud.
+    let up = cents(f(&curled["meta"]["f1"]), f(&flat["meta"]["f1"]));
+    println!("{up:+.1} cents");
+    assert!(1.0 < up && up < 20.0, "{up}");
+    assert!(f(&curled["meta"]["ac_level"]) < 0.98 * f(&flat["meta"]["ac_level"]));
+    // Blown hard it shuts after all, on the wood, more softly.
+    let (flat, curled) = (play("wood", 0.85), play("curl", 0.85));
+    let push = |v: &Value| f(&v["meta"]["lay"]["push_N"]);
+    println!("push {} and {}", push(&flat), push(&curled));
+    assert!(duty(&curled) > 0.2 && push(&curled) > 0.02 && push(&curled) < push(&flat));
+    for out in [&flat, &curled] {
+        assert!(f(&out["energy"]["balance"]["measured"]["residual"]) < 1e-10);
+    }
 }
 
 #[test]

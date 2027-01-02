@@ -116,7 +116,7 @@ starting with one done deeply, expanding in breadth and depth. Interactive, beau
 The first milestone — the ideal string *plus the rig that measures its deviation from theory*
 (`HANDOFF.md` §10) — was done long ago, and that pattern is how every model since was added: a
 model ships with its validation harness, not after it. Last finished: the
-lay the reed beats on when it shuts (`docs/dev/tone-hole-plan.md` §13). Its §7
+reed curling onto its lay as it closes (`docs/dev/tone-hole-plan.md` §14). Its §7
 is what could come next. Direction is the
 human's, drawn from `HANDOFF.md` §12 and `docs/dev/scientific-hurdles.md`.
 

@@ -4669,6 +4669,12 @@ function drawReedSignature() {
     lines.push(
       `${shape && shape.kind === "cone" ? "a cone sounds the even harmonics too" : "odd harmonics"}: f₁/2f₁ = ${sp.odd_even}  ·  3f₁/2f₁ = ${sp.third_second}  ·  ` +
       `crest ${sp.crest} (1.0 = a perfect square wave)`);
+    const curl = payload.meta.lay && payload.meta.lay.curl;
+    if (curl) {
+      lines.push(
+        `it curls onto the mouthpiece below ${curl.from_mm.toFixed(2)} mm open, ${(100 * curl.time).toFixed(0)}% of the time, `
+        + `and stiffens as it does: a steady breath would shut it at γ = ${curl.shuts_at.toFixed(1)}, not 1`);
+    }
     const bt = payload.meta.beating;
     if (bt && bt.beats) {
       lines.push(

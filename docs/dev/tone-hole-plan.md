@@ -133,7 +133,7 @@ reed too gently blown to speak had a bar.
 ## 7. Next: the human's call
 
 - **Holes on the bell,** and on the bore page. (The cone's are done, §10.)
-- **The reed curling onto its lay** before it is shut, as a real one does (§13).
+- **The curled reed as the page's default** (§14)? It is there to be chosen; the page still opens on §13's.
 
 ## 8. Fingers that move during a note
 
@@ -329,7 +329,7 @@ Measured:
 | claim | measured |
 |---|---|
 | books: beating, tongued, fingers moving, `K` from 3e3 to 3e7 | 8e-14 of the breath |
-| the same at `K` = 1e9 N/m, a stone | 6e-11 |
+| the same at `K` = 1e9 N/m, a stone | 8e-11 |
 | a blow without loss: speed back; depth, against the closed form | 1e-6; 1e-4 |
 | a blow with loss: speed back; depth | 2e-4; 2e-4 |
 | blown past shut and pressed by the tongue: the springs balance | 6 digits |
@@ -339,8 +339,7 @@ Measured:
 
 **The heat is small:** 1% of the breath, blown hard. The level hardly moves.
 
-**Not modelled:** the reed curls onto a real lay from its root, so it stiffens before it is shut and shuts narrower at its
-sides; here it is one lump, free until shut.
+**Not modelled here:** the reed curls onto a real lay from its root, so it stiffens before it is shut. That is §14.
 
 Bars: five in core's `tests/lay.rs`, six in the viewer's, browser cases `reed_lay`, `reed_lay_tongued` and `reed_no_lay`.
 
@@ -350,3 +349,55 @@ or taken where the reed would have gone; the solve deaf to the jet or to the ree
 midpoint used too widely; the lay at the wrong height. *Page:* the sweep or the tuning search without it; its heat off the
 books; on unasked; the push read on into a rest; the opening shown for the depth.
 Marking the reed as touched when it is not changes no bit.
+
+## 14. The reed curls onto its lay
+
+The human's go-ahead, 2027-01-02. `physsynth_core::curl`, `reed::Params::with_curl(Curl { reach })`, with §13's lay or without.
+
+**The curve is measured.** Gazengel, Dalmont, Gaillard, Brasseur and Taillard (Acta Acustica 9, 5, 2025) pressed 24 tenor-saxophone reeds
+slowly shut and fitted the opening `s` (of that at rest) against the pressure `x` (of `P_M`, which would shut the plain spring): `1 - x`
+up to `1 - a`, then the parabola `(1 + a - x)²/4a`, and shut at `1 + a`. Turned round, the lay's own share of the pressure is a perfect
+square, `(√a - √s)²` below `s = a`.
+
+**The one number** is `a`, their elbow pressure over their closing pressure: 0.40 for classic cane reeds of both strengths, 0.35 and 0.33 for
+the jazz cut (read off their figures 13 and 14, so to a few per cent). The page's is 0.4. A clarinet reed agrees: Dalmont, Gilbert and Ollivier
+(2003) saw theirs leave the straight line a little below 40 of 73 mbar, which makes `a` about 0.45.
+
+**The step** is §13's, the energy's change over the opening's. In `√s` the quotient divides out, so no small difference is left in it. Both
+pushes are found in the one solve. The reed pushes while the channel is open now, and across shut, where the stiffness jumps, Newton
+can go to and fro for ever (it did, for one step in 36000 of one note, and the books showed it: 3e-9). After a dozen steps the solve halves its bracket instead.
+
+**On the page** a third choice of "When it shuts": `lay=curl`, §13's lay and this. `gamma` is still over the plain spring's closing pressure, so a
+steady breath shuts this reed at 1.4. Payload: `meta.lay.curl` (`from_mm`, `shuts_at`, and `time`, the part of the note it is
+on the lay). It stores and gives back, so the energy book has no new channel.
+
+Measured:
+
+| claim | measured |
+|---|---|
+| held by a steady breath: the opening, against their equation, `a` from 0.15 to 1 | 1e-5 of the rest |
+| let go without loss: how far in; the period, against a quadrature | 2e-5; 4e-6 |
+| books: beating, tongued, fingers moving, `a` from 0.1 to 1 | 5e-13 of the breath |
+| the note on 64, 128 and 256 segments | within 0.1 cents |
+
+**What it does,** on the page's cylinder (0.55 m, 96 segments) against §13's reed:
+
+| `gamma` | pitch | level | shut, of the time |
+|---|---|---|---|
+| 0.38 | the same | the same | never; never |
+| 0.42 | +0.6 cents | -0.4 dB | never; never |
+| 0.51 | +5.1 | -0.6 | 37%; never |
+| 0.6 | +5.7 | -0.1 | 46%; 1% |
+| 0.7 | +4.3 | 0 | 47%; 10% |
+| 1.0 | +1.6 | 0 | 49%; 48% |
+
+So it is a reed of ordinary breaths that hears it: it starts to beat later, and leaks a little where the other was shut.
+
+**Not modelled:** the curled reed is lighter as well as stiffer; it opens a little differently from how it shuts; it gives up no heat to the
+lay before it is shut. The measurement is of a slow reed and says nothing of these. The reeds were a saxophone's.
+
+Bars: six in core's `tests/curl.rs`; in the viewer's `tests/lay.rs` one of its own and two widened; browser case `reed_curl`.
+
+**Plants (16), 14 red:** the push unsquared, pointwise, with a wrong coefficient, without its shut part, unfelt, a tenth too small, from the wrong
+last place, or needing §13's lay; the energy wrong, without its shut part, off the books, or taken at one step; the solve without its
+halving; a reach of nothing let in. Green: a wrong or missing slope for Newton, which costs steps and finds the same place.

@@ -339,6 +339,10 @@ const CASES: &[(&str, &str)] = &[
          &audio_duration=1.5",
     ),
     (
+        "reed_curl",
+        "model=reed&domain=radiating&controls=musical&gamma=0.6&lay=curl",
+    ),
+    (
         "reed_no_lay",
         "model=reed&domain=radiating&controls=musical&gamma=0.85&lay=none",
     ),

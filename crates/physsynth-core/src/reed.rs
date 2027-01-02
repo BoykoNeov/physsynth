@@ -152,6 +152,7 @@
 //! plausible.
 
 use crate::bore::{self, Bore};
+use crate::curl::{Curl, CurlError};
 use crate::lay::{self, Lay, LayError};
 use crate::pyfloat::scalar_pow;
 use crate::root::{self, RootError};
@@ -296,6 +297,8 @@ pub struct Params {
     pub tongue: Option<Tongue>,
     /// What the reed shuts against, if anything ([`Params::with_lay`]).
     pub lay: Option<Lay>,
+    /// How it curls onto that before it is shut, if it does ([`Params::with_curl`]).
+    pub curl: Option<Curl>,
 }
 
 impl Params {
@@ -382,6 +385,7 @@ impl Params {
             d,
             tongue: None,
             lay: None,
+            curl: None,
         })
     }
 
@@ -397,6 +401,33 @@ impl Params {
         lay.check()?;
         self.lay = Some(lay);
         Ok(self)
+    }
+
+    /// The reed curling onto its lay as it closes. It then shuts at `1 + reach` of [`Params::p_closing`], which stays the plain
+    /// spring's.
+    pub fn with_curl(mut self, curl: Curl) -> Result<Params, CurlError> {
+        curl.check()?;
+        self.curl = Some(curl);
+        Ok(self)
+    }
+
+    /// The opening over that at rest, for a reed at `y`; negative past shut.
+    fn ajar(&self, y: f64) -> f64 {
+        (self.h0 + y) / self.h0
+    }
+
+    /// The force (N) that would shut the reed were it a plain spring.
+    fn closing_force(&self) -> f64 {
+        self.p_closing * self.sr
+    }
+
+    /// The curl's push (N) over a step from `before` to `after`, and how fast it grows (N/m) as the reed closes.
+    fn curl_push(&self, after: f64, before: f64) -> (f64, f64) {
+        self.curl.map_or((0.0, 0.0), |c| {
+            let (push, grows) = c.push(self.ajar(after), self.ajar(before));
+            let scale = self.closing_force();
+            (scale * push, scale / self.h0 * grows)
+        })
     }
 
     /// How far past shut (m) a reed at `y` is; negative while it is open.
@@ -460,6 +491,8 @@ pub struct State {
     pub tongue: tongue::State,
     /// The lay, when [`Params::lay`] is one.
     pub lay: lay::State,
+    /// The push of the lay on the curled reed over the last step (N), opening it. Never negative.
+    pub curl_force: f64,
 }
 
 impl State {
@@ -481,6 +514,7 @@ impl State {
             n: 0,
             tongue: tongue::State::default(),
             lay: lay::State::default(),
+            curl_force: 0.0,
         }
     }
 
@@ -506,6 +540,14 @@ impl State {
     pub fn lay_energy(&self, p: &Params) -> f64 {
         p.lay.map_or(0.0, |l| {
             0.5 * (l.potential(p.past_shut(self.y)) + l.potential(p.past_shut(self.y_prev)))
+        })
+    }
+
+    /// What the curled reed holds beyond its plain spring's (J), the mean of the two steps.
+    pub fn curl_energy(&self, p: &Params) -> f64 {
+        p.curl.map_or(0.0, |c| {
+            let held = c.potential(p.ajar(self.y)) + c.potential(p.ajar(self.y_prev));
+            0.5 * p.closing_force() * p.h0 * held
         })
     }
 
@@ -644,7 +686,7 @@ pub fn inject(
 ) -> Result<(), BracketFailure> {
     let p_rigid = p_next[0];
     let opening = s.reed_opening(p);
-    // A tongue or a lay on the reed changes the coefficients, and the tongue's own place adds a force.
+    // A tongue or a lay the reed is shut on changes the coefficients, and the tongue's own place adds a force.
     let (mut drag, mut known, mut touched) = (0.0, 0.0, false);
     if let Some(t) = &p.tongue {
         if s.tongue.meet(s.y) {
@@ -671,13 +713,14 @@ pub fn inject(
     let mut c_const = (p_rigid + p_old) - ((p.p_pref0 * p.sr) * yd_hist);
 
     let (mut dp, mut used_fallback) = solve_dp(opening, c_const, s.dp, s.p_mouth, s.n, p)?;
-    if let Some(l) = &p.lay {
+    if p.lay.is_some() || p.curl.is_some() {
         // Where the reed would go with nothing in its way. If that is clear of the lay, that is where it goes.
         let free = y_hist + p.c_reed * (s.p_mouth - dp);
-        s.lay.force = solve_lay(l, free, y_hist, p_rigid + p_old, opening, p, s);
-        if s.lay.force > 0.0 {
+        (s.lay.force, s.curl_force) = solve_lay(free, y_hist, p_rigid + p_old, opening, p, s);
+        let force = s.lay.force + s.curl_force;
+        if force > 0.0 {
             // With the force known the step is the old one again, solved as tightly.
-            y_hist += p.c_reed / p.sr * s.lay.force;
+            y_hist += p.c_reed / p.sr * force;
             yd_hist = (y_hist - s.y_prev) / (2.0 * p.k);
             c_const = (p_rigid + p_old) - ((p.p_pref0 * p.sr) * yd_hist);
             let (found, fell) = solve_dp(opening, c_const, dp, s.p_mouth, s.n, p)?;
@@ -702,27 +745,26 @@ pub fn inject(
     Ok(())
 }
 
-/// The lay's push (N) over the coming step, given that the reed would go to `free` without it. `node` is the mouthpiece
+/// The lay's push (N), on the shut reed and on the curled one, over the coming step, given that the reed would go to `free` without it. `node` is the mouthpiece
 /// node's pressure before the reed's flow, now and next.
 ///
 /// Solved for the reed's next place `y`: the lay's force follows from `y`, the pressure from both, and the flow into
 /// the node from that. What is left over in the node rises with `y`, and is zero somewhere between
 /// `free` and where the lay's push there would put it.
-fn solve_lay(
-    l: &Lay,
-    free: f64,
-    y_hist: f64,
-    node: f64,
-    opening: f64,
-    p: &Params,
-    s: &State,
-) -> f64 {
+fn solve_lay(free: f64, y_hist: f64, node: f64, opening: f64, p: &Params, s: &State) -> (f64, f64) {
     let before = p.past_shut(s.y_prev);
-    let push = |y: f64| l.push(p.past_shut(y), before);
+    let pushes = |y: f64| {
+        let lay = p.lay.map_or((0.0, 0.0), |l| l.push(p.past_shut(y), before));
+        (lay, p.curl_push(y, s.y_prev))
+    };
+    let push = |y: f64| {
+        let (lay, curl) = pushes(y);
+        (lay.0 + curl.0, lay.1 + curl.1)
+    };
     let give = p.c_reed / p.sr;
     let most = push(free).0;
     if most <= 0.0 {
-        return 0.0;
+        return (0.0, 0.0);
     }
     let left = |y: f64| {
         let (force, grows) = push(y);
@@ -739,16 +781,17 @@ fn solve_lay(
     };
     let (mut lo, mut hi) = (free, free + give * most);
     let mut y = lo;
-    for _ in 0..200 {
+    for i in 0..200 {
         let (r, slope) = left(y);
         if r < 0.0 {
             lo = y;
         } else {
             hi = y;
         }
-        // Newton's step, or the middle when that leaves the bracket.
+        // Newton's step, or the middle when that leaves the bracket. Newton arrives in a few steps or not at all:
+        // across shut, where the lay's stiffness jumps, it can go to and fro for ever, so after a dozen it is the middle.
         let to = y - r / slope;
-        let to = if to > lo && to < hi {
+        let to = if to > lo && to < hi && i < 12 {
             to
         } else {
             0.5 * (lo + hi)
@@ -759,7 +802,8 @@ fn solve_lay(
             break;
         }
     }
-    push(y).0
+    let (lay, curl) = pushes(y);
+    (lay.0, curl.0)
 }
 
 /// Commit the reed leapfrog and book the energy channels, from the post-solve values.
@@ -894,6 +938,7 @@ impl ReedBore {
             + self.s.reed_energy(&self.p)
             + self.s.tongue.energy()
             + self.s.lay_energy(&self.p)
+            + self.s.curl_energy(&self.p)
     }
 
     /// Pressure at the mouthpiece node `p0` (Pa) — the natural playing signal.

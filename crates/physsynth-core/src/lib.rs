@@ -100,6 +100,7 @@ pub mod complex;
 pub mod connection;
 pub mod coupled_plate;
 pub mod coupled_tuning;
+pub mod curl;
 pub mod dense;
 pub mod eig;
 pub mod eigs;

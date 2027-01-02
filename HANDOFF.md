@@ -589,7 +589,7 @@ threads from here as the project matures; each bullet is a seed, not a spec.
   higher modes of a wide tube. **Tone holes are done in the core** (2026-12-29, `docs/dev/tone-hole-plan.md`): open or
   under a finger, passive at `λ = 1`, first notes within 0.3 cents of transfer-matrix theory. The reed
   page has six under the fingers, on a cylinder or a cone, placed so that the played notes make a scale. Fingers can move during a note, with their work on the air booked: the reed page
-  slurs, trills and plays the scale or a melody in one breath, a tongue on the reed (§12 there) parts notes and makes rests, and the reed can beat on its mouthpiece (§13). Holes do not hear each other through the air outside.
+  slurs, trills and plays the scale or a melody in one breath, a tongue on the reed (§12 there) parts notes and makes rests, and the reed can beat on its mouthpiece (§13), curling onto it first (§14). Holes do not hear each other through the air outside.
 
 ### C. Numerical-methods frontier
 

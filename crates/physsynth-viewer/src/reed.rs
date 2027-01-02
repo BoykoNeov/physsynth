@@ -16,6 +16,7 @@ use std::f64::consts::PI;
 
 use physsynth_analysis::spectrum;
 use physsynth_core::bore::{self as bore, Bore, End};
+use physsynth_core::curl::Curl;
 use physsynth_core::fmt::{py_exp, py_float};
 use physsynth_core::lay::Lay;
 use physsynth_core::pyfloat::scalar_pow;
@@ -89,6 +90,21 @@ pub const LAY: Lay = Lay {
     loss: 2.0,
 };
 
+/// How the reed curls onto it before that: the classic cane reeds of Gazengel et al. (Acta Acustica 9, 5, 2025), both strengths,
+/// whose elbow pressure is 0.4 of their closing pressure (their figures 13 and 14).
+pub const CURL: Curl = Curl { reach: 0.4 };
+
+/// What the reed shuts against: the request's `lay`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Facing {
+    /// Nothing: it goes on past shut.
+    None,
+    /// [`LAY`], which it meets when it is shut.
+    Wood,
+    /// [`LAY`], onto which it curls first ([`CURL`]).
+    Curl,
+}
+
 /// A reed and how it is blown.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Blown {
@@ -96,8 +112,7 @@ pub struct Blown {
     pub gamma: f64,
     pub f_reed: f64,
     pub q_reed: f64,
-    /// Whether it beats on [`LAY`], or goes on past shut.
-    pub lay: bool,
+    pub lay: Facing,
 }
 
 /// What the musical controls found (wind mapping plan §6).
@@ -233,8 +248,12 @@ fn reed_at_gamma(bore: Bore, reed: Blown) -> Result<ReedBore, Refusal> {
         }
         e => construction(e),
     })?;
-    if lay {
+    if lay != Facing::None {
         let on = params.with_lay(LAY);
+        params = on.map_err(|e| Refusal::Construction(e.to_string()))?;
+    }
+    if lay == Facing::Curl {
+        let on = params.with_curl(CURL);
         params = on.map_err(|e| Refusal::Construction(e.to_string()))?;
     }
     Ok(ReedBore::new(params, bore, gamma * p_closing))
@@ -522,11 +541,12 @@ fn build(p: &Value, audio_dur: f64) -> Result<(ReedBore, Info), Refusal> {
     let f_reed = fnum(p, "f_reed", 2500.0)?;
     let q_reed = fnum(p, "q_reed", 4.0)?;
     let lay = match p.get("lay").map(py_str).as_deref() {
-        None | Some("none") => false,
-        Some("wood") => true,
+        None | Some("none") => Facing::None,
+        Some("wood") => Facing::Wood,
+        Some("curl") => Facing::Curl,
         Some(other) => {
             return Err(Refusal::Param(format!(
-                "lay must be 'none' or 'wood', got {}.",
+                "lay must be 'none', 'wood' or 'curl', got {}.",
                 repr_str(other)
             )))
         }
@@ -1298,6 +1318,17 @@ pub fn build_payload(p: &Value) -> Result<Value, Refusal> {
             "past_shut_um": num(round_nd(1e6 * max_abs(&r.past[tail0..to]), 2)),
             "push_N": num(round_nd(max_abs(&r.push[tail0..to]), 3)),
         });
+        if let Some(curl) = &rb.params().curl {
+            let from = curl.reach * info.h0;
+            let note = &r.opening[tail0..to];
+            let on = note.iter().filter(|&&h| h < from).count();
+            out["meta"]["lay"]["curl"] = json!({
+                "from_mm": num(round_nd(1e3 * from, 4)),
+                // The steady breath that would shut it, as `gamma`: the plain spring's is 1.
+                "shuts_at": num(round_nd(1.0 + curl.reach, 4)),
+                "time": num(round_nd(on as f64 / note.len().max(1) as f64, 4)),
+            });
+        }
     }
     if let Some(t) = tuning {
         out["tuning"] = t?;
