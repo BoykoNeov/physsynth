@@ -886,7 +886,9 @@ fn run_case(
             && tuning.contains("settles on f₀")
     } else if query.contains("controls=musical") && query.contains("model=reed") {
         tuning.contains("The reed plays")
-            && tuning.contains("cents flat")
+            // On its lay a cone's reed is back soon enough to play a few cents sharp; no other tube does.
+            && (tuning.contains("cents flat")
+                || query.contains("shape=cone") && tuning.contains("cents sharp"))
             && tuning.contains("16.00 mm wide")
     } else if query.contains("controls=musical") && query.contains("model=bore") {
         tuning.contains("L = ")

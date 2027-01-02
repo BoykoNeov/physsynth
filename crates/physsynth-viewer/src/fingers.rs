@@ -755,8 +755,8 @@ pub fn holes_json(
         " The holes are placed so that the notes the reed plays make a major scale, at this breath and \
          on this reed."
     } else {
-        " The holes are placed so that the tube's own notes make a major scale; the reed plays each \
-         somewhat flat."
+        " The holes are placed so that the tube's own notes make a major scale; the reed pulls each \
+         off it, usually flat."
     };
     // A note the reed does not play cannot say where its hole goes: that one is placed as if it were pulled
     // as far as the lowest.

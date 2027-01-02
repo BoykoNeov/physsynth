@@ -1,3 +1,4 @@
+| a cone's pull on its tube's own note, blown at 0.4 and 0.51, without the lay and with it | -0.5 to +4.8 cents; -5.7 to +1.8 |
 # Tone holes: open them and the note goes up
 
 Asked for by the human, 2026-12-29. The core is done, and so are six holes under
